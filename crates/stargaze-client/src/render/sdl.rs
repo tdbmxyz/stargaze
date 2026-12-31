@@ -28,7 +28,15 @@ const TITLE_RELEASED: &str = "Stargaze — input released (Ctrl+Alt+Shift+Z to c
 /// coordination. Pad slots live in [`SharedGamepads`], shared with the
 /// evdev pass-through threads.
 struct Controllers {
-    handles: HashMap<u32, (GameController, (u16, u16))>,
+    handles: HashMap<u32, OpenPad>,
+}
+
+struct OpenPad {
+    _handle: GameController,
+    vendor: u16,
+    product: u16,
+    path: Option<std::path::PathBuf>,
+    quit: QuitChord,
 }
 
 impl Controllers {
@@ -55,7 +63,19 @@ impl Controllers {
             .device_guid(joystick_index)
             .map(|guid| guid_vendor_product(&guid.raw().data))
             .unwrap_or_default();
-        if shared.is_grabbed(vendor, product) {
+        let path = i32::try_from(joystick_index).ok().and_then(|index| {
+            // SAFETY: SDL is initialized on this thread. Copy its borrowed
+            // string before calling SDL again. Some backends return null.
+            unsafe {
+                let ptr = sdl2::sys::SDL_JoystickPathForIndex(index);
+                (!ptr.is_null()).then(|| {
+                    std::path::PathBuf::from(
+                        std::ffi::CStr::from_ptr(ptr).to_string_lossy().as_ref(),
+                    )
+                })
+            }
+        });
+        if shared.owns_controller(path.as_deref(), vendor, product) {
             info!(
                 index = joystick_index,
                 vendor = format!("{vendor:04x}"),
@@ -99,8 +119,16 @@ impl Controllers {
             name = controller.name(),
             pad, "Game controller connected (Xbox 360 emulation)"
         );
-        self.handles
-            .insert(instance_id, (controller, (vendor, product)));
+        self.handles.insert(
+            instance_id,
+            OpenPad {
+                _handle: controller,
+                vendor,
+                product,
+                path,
+                quit: QuitChord::default(),
+            },
+        );
         let _ = input_tx.send(InputEvent::GamepadConnected { pad });
     }
 
@@ -113,9 +141,12 @@ impl Controllers {
         input_tx: &std::sync::mpsc::Sender<InputEvent>,
     ) {
         self.handles.remove(&instance_id);
-        if let Some(pad) = shared.release(&PadKey::Sdl(instance_id)) {
+        let key = PadKey::Sdl(instance_id);
+        if let Some(pad) = shared.get(&key) {
             info!(pad, "Game controller disconnected");
             let _ = input_tx.send(InputEvent::GamepadDisconnected { pad });
+            // Publish removal before another thread can reuse this slot.
+            shared.release(&key);
         }
     }
 
@@ -129,7 +160,7 @@ impl Controllers {
         let taken: Vec<u32> = self
             .handles
             .iter()
-            .filter(|(_, (_, (v, p)))| shared.is_grabbed(*v, *p))
+            .filter(|(_, pad)| shared.owns_controller(pad.path.as_deref(), pad.vendor, pad.product))
             .map(|(id, _)| *id)
             .collect();
         for instance_id in taken {
@@ -493,7 +524,6 @@ pub(super) fn run_sdl_loop(
         }
     }
     let mut pad_generation = gamepads.generation();
-    let mut quit_chord = QuitChord::default();
 
     // Start captured ("inside" mode): all input goes to the remote session.
     let mut captured = true;
@@ -638,7 +668,9 @@ pub(super) fn run_sdl_loop(
                 }
 
                 sdl2::event::Event::ControllerButtonDown { which, button, .. } => {
-                    track_quit_chord(&mut quit_chord, button, true);
+                    if let Some(pad) = controllers.handles.get_mut(&which) {
+                        track_quit_chord(&mut pad.quit, button, true);
+                    }
                     if let (Some(pad), Some(gb)) =
                         (pad_of(gamepads, which), map_gamepad_button(button))
                     {
@@ -651,7 +683,9 @@ pub(super) fn run_sdl_loop(
                 }
 
                 sdl2::event::Event::ControllerButtonUp { which, button, .. } => {
-                    track_quit_chord(&mut quit_chord, button, false);
+                    if let Some(pad) = controllers.handles.get_mut(&which) {
+                        track_quit_chord(&mut pad.quit, button, false);
+                    }
                     if let (Some(pad), Some(gb)) =
                         (pad_of(gamepads, which), map_gamepad_button(button))
                     {
@@ -698,7 +732,7 @@ pub(super) fn run_sdl_loop(
         // Controller quit chord: from SDL-emulated pads (tracked here)
         // or evdev pass-through readers (flag on SharedGamepads). The
         // keyboard-free way to end a session on the Steam Deck.
-        if quit_chord.fired() || gamepads.quit_requested() {
+        if controllers.handles.values().any(|pad| pad.quit.fired()) || gamepads.quit_requested() {
             info!("Controller quit requested: ending session");
             break 'main SessionOutcome::UserQuit;
         }
