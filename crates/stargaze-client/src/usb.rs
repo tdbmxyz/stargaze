@@ -39,7 +39,7 @@ const REEXPORT_BACKOFF: Duration = Duration::from_secs(3);
 /// A tunnel that dies faster than this never really worked (missing
 /// permissions on either end, no free vhci port, ...). Retrying such a
 /// device would detach it from its local driver over and over, so it
-/// is skipped for the rest of the session instead.
+/// is skipped until replug changes its USB address or the session ends.
 const MIN_HEALTHY_TUNNEL: Duration = Duration::from_secs(5);
 
 const USB_DEVICES: &str = "/sys/bus/usb/devices";
@@ -96,20 +96,22 @@ impl UsbForwarder {
 pub fn start(connection: quinn::Connection, include_builtin: bool) -> UsbForwarder {
     let handle = tokio::spawn(async move {
         let mut exported: HashSet<String> = HashSet::new();
-        let mut skipped: HashSet<String> = HashSet::new();
-        let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<(String, bool)>();
+        let mut skipped: HashSet<(String, u32)> = HashSet::new();
+        let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<(String, u32, bool)>();
         // Per-device tunnels live in a JoinSet so teardown can wait for
         // their StubGuard rebinds to run before the runtime goes away.
         let mut tunnels: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
         loop {
-            while let Ok((busid, gave_up)) = done_rx.try_recv() {
+            while let Ok((busid, devid, gave_up)) = done_rx.try_recv() {
                 exported.remove(&busid);
                 if gave_up {
-                    skipped.insert(busid);
+                    skipped.insert((busid, devid));
                 }
             }
             for device in scan_devices(Path::new(USB_DEVICES), include_builtin) {
-                if exported.contains(&device.busid) || skipped.contains(&device.busid) {
+                if exported.contains(&device.busid)
+                    || skipped.contains(&(device.busid.clone(), device.devid))
+                {
                     continue;
                 }
                 exported.insert(device.busid.clone());
@@ -117,6 +119,7 @@ pub fn start(connection: quinn::Connection, include_builtin: bool) -> UsbForward
                 let done_tx = done_tx.clone();
                 tunnels.spawn(async move {
                     let busid = device.busid.clone();
+                    let devid = device.devid;
                     let started = std::time::Instant::now();
                     let failed = match export_device(&connection, device).await {
                         Err(e) => {
@@ -130,7 +133,7 @@ pub fn start(connection: quinn::Connection, include_builtin: bool) -> UsbForward
                     if failed {
                         warn!(
                             busid,
-                            "Not retrying this device for the rest of the session \
+                            "Skipping this USB address until replug or session end \
                              (fix the setup and reconnect)"
                         );
                     } else if connection.close_reason().is_none() {
@@ -139,7 +142,7 @@ pub fn start(connection: quinn::Connection, include_builtin: bool) -> UsbForward
                         // backoff while the session is still alive.
                         tokio::time::sleep(REEXPORT_BACKOFF).await;
                     }
-                    let _ = done_tx.send((busid, failed));
+                    let _ = done_tx.send((busid, devid, failed));
                 });
             }
             tokio::select! {
