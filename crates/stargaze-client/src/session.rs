@@ -118,6 +118,7 @@ pub async fn run_session(
 
     // Everything below must funnel through the shared teardown at the
     // bottom, whatever fails.
+    let mut joycons = None;
     let mut passthrough = None;
     let mut volume_watch_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>> = None;
     let result = match bridge {
@@ -129,6 +130,17 @@ pub async fn run_session(
             // devices present at startup are grabbed before SDL
             // delivers their hotplug events.
             let gamepads = gamepad::SharedGamepads::new();
+            if cfg.joycon2_ble {
+                joycons = Some(crate::joycon2::Reader::start(
+                    cfg,
+                    gamepads.clone(),
+                    sdl_input_tx.clone(),
+                ));
+            }
+            sdl2::hint::set(
+                "SDL_JOYSTICK_HIDAPI_COMBINE_JOY_CONS",
+                if cfg.split_joycons { "0" } else { "1" },
+            );
             // Escape hatch for the handoff: the tunneled controller
             // can't carry Select+Start locally, but the volume keys
             // stay local.
@@ -173,6 +185,9 @@ pub async fn run_session(
     // Release grabbed controllers so whatever runs next (the launcher
     // menu, the desktop) sees them again; stop() waits for the release
     // so an immediate reconnect's scan cannot hit EBUSY.
+    if let Some(reader) = joycons {
+        reader.stop().await;
+    }
     if let Some(handle) = passthrough {
         handle.stop();
     }

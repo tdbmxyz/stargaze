@@ -386,6 +386,7 @@
     # ── Packages ───────────────────────────────────────────────────
 
     packages.${system} = {
+      stargaze-joycon2 = import ./nix/joycon2.nix {inherit pkgs;};
       # The server hard-requires CUDA for NVENC encoding.  Use the
       # CUDA-enabled FFmpeg variant so hevc_nvenc is available, pull in
       # the CUDA runtime packages, and add /run/opengl-driver/lib (the
@@ -454,6 +455,7 @@
     # module on the machine running stargaze-client, the server module on
     # the host, and set services.stargaze.usbClient/usbServer.{enable,users}.
     nixosModules = {
+      joycon2-client = import ./nix/joycon2-client.nix;
       usb-client = import ./nix/usb-client.nix;
       usb-server = import ./nix/usb-server.nix;
     };

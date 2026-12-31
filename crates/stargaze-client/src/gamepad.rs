@@ -106,6 +106,8 @@ pub enum PadKey {
     Sdl(u32),
     /// Evdev device node (pass-through path).
     Evdev(PathBuf),
+    /// Combined BLE pair or left half (false), separate right half (true).
+    JoyCon2(bool),
 }
 
 struct SharedState {
@@ -532,6 +534,12 @@ fn claim_device(
 ) {
     let descriptor = build_descriptor(&device);
 
+    // SDL HIDAPI combines grip halves into 057e:2068. Cloning the
+    // individual event nodes would create extra controllers.
+    if descriptor.vendor == 0x057e && matches!(descriptor.product, 0x2066..=0x2068) {
+        shared.mark_ignored(path);
+        return;
+    }
     if descriptor.vendor == VALVE_VENDOR_ID {
         // A server-side evdev clone of a Valve controller is invisible
         // to games (no SDL mapping; hosts drive these via Steam/hidraw),

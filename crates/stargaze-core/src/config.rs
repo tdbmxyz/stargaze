@@ -321,6 +321,14 @@ pub struct ClientConfig {
     /// the sysfs permission setup from the flake's
     /// `nixosModules.usb-client`.
     pub usb_forward: bool,
+    /// Discover a pair of BLE Joy-Con 2 controllers during sessions.
+    pub joycon2_ble: bool,
+    /// Use sideways individual Joy-Cons instead of a combined pad.
+    pub split_joycons: bool,
+    /// Optional Bluetooth address filter for the left Joy-Con 2.
+    pub joycon2_left: String,
+    /// Optional Bluetooth address filter for the right Joy-Con 2.
+    pub joycon2_right: String,
     /// Mic forwarding configuration.
     pub mic_forward: MicForwardConfig,
     /// Also tunnel the Steam Deck's BUILT-IN controller (28de:1205)
@@ -354,6 +362,10 @@ impl Default for ClientConfig {
             fullscreen: true,
             gamepad_passthrough: true,
             usb_forward: true,
+            joycon2_ble: false,
+            split_joycons: false,
+            joycon2_left: String::new(),
+            joycon2_right: String::new(),
             mic_forward: MicForwardConfig::default(),
             forward_builtin_controller: false,
             resolution: Resolution::default(),
