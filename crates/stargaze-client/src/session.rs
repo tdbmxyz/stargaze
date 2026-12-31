@@ -60,7 +60,11 @@ pub async fn run_session(
     // included — full handoff, the remote Steam sees the real device.
     let builtin_handoff = cfg.usb_forward && cfg.forward_builtin_controller;
     let usb_forwarder = if cfg.usb_forward {
-        Some(usb::start(usb_connection, cfg.forward_builtin_controller))
+        Some(usb::start_filtered(
+            usb_connection,
+            cfg.forward_builtin_controller,
+            cfg.usb_local.clone(),
+        ))
     } else {
         drop(usb_connection);
         None

@@ -50,6 +50,7 @@ const DRIVERS_PROBE: &str = "/sys/bus/usb/drivers_probe";
 #[derive(Debug, Clone)]
 struct UsbDevice {
     busid: String,
+    identity: String,
     vendor: u16,
     product: u16,
     devid: u32,
@@ -94,6 +95,28 @@ impl UsbForwarder {
 /// released, just not awaited).
 #[must_use]
 pub fn start(connection: quinn::Connection, include_builtin: bool) -> UsbForwarder {
+    start_filtered(connection, include_builtin, Vec::new())
+}
+
+pub(crate) fn preferences() -> Vec<(String, String)> {
+    let mut list: Vec<_> = scan_devices(Path::new(USB_DEVICES), false)
+        .into_iter()
+        .map(|device| {
+            (
+                device.identity,
+                format!("{}  ·  USB {}", device.model, device.busid),
+            )
+        })
+        .collect();
+    list.sort();
+    list
+}
+
+pub(crate) fn start_filtered(
+    connection: quinn::Connection,
+    include_builtin: bool,
+    local: Vec<String>,
+) -> UsbForwarder {
     let handle = tokio::spawn(async move {
         let mut exported: HashSet<String> = HashSet::new();
         let mut skipped: HashSet<(String, u32)> = HashSet::new();
@@ -109,7 +132,8 @@ pub fn start(connection: quinn::Connection, include_builtin: bool) -> UsbForward
                 }
             }
             for device in scan_devices(Path::new(USB_DEVICES), include_builtin) {
-                if exported.contains(&device.busid)
+                if local.contains(&device.identity)
+                    || exported.contains(&device.busid)
                     || skipped.contains(&(device.busid.clone(), device.devid))
                 {
                     continue;
@@ -205,7 +229,14 @@ fn read_device(path: &Path, busid: &str, include_builtin: bool) -> Option<UsbDev
     let name = read_trimmed(&path.join("product"))
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| controller.model.to_string());
+    let id = read_trimmed(&path.join("serial"))
+        .filter(|serial| !serial.is_empty())
+        .map_or_else(
+            || format!("port:{busid}"),
+            |serial| format!("serial:{serial}"),
+        );
     Some(UsbDevice {
+        identity: format!("{vendor:04x}:{product:04x}:{id}"),
         busid: busid.to_string(),
         vendor,
         product,
@@ -451,6 +482,18 @@ mod tests {
             std::fs::write(path.join(file), value).unwrap();
         }
         path
+    }
+
+    #[test]
+    fn receiver_preferences_follow_serial_or_physical_port() {
+        let root = tempfile::tempdir().unwrap();
+        let path = add_device(root.path(), "1-2", 0x28de, 0x1142);
+        let id = || scan_devices(root.path(), false).remove(0).identity;
+        assert_eq!(id(), "28de:1142:port:1-2");
+        std::fs::write(path.join("serial"), "receiver-1\n").unwrap();
+        let serial = id();
+        std::fs::rename(path, root.path().join("2-3")).unwrap();
+        assert_eq!(serial, id());
     }
 
     #[test]

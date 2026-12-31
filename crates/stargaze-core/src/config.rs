@@ -321,6 +321,9 @@ pub struct ClientConfig {
     /// the sysfs permission setup from the flake's
     /// `nixosModules.usb-client`.
     pub usb_forward: bool,
+    /// Valve devices left on the client for SDL fallback, keyed by serial
+    /// (or physical USB port if the device has no serial).
+    pub usb_local: Vec<String>,
     /// Discover a pair of BLE Joy-Con 2 controllers during sessions.
     pub joycon2_ble: bool,
     /// Use sideways individual Joy-Cons instead of a combined pad.
@@ -362,6 +365,7 @@ impl Default for ClientConfig {
             fullscreen: true,
             gamepad_passthrough: true,
             usb_forward: true,
+            usb_local: Vec::new(),
             joycon2_ble: false,
             split_joycons: false,
             joycon2_left: String::new(),
