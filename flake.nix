@@ -116,7 +116,7 @@
     # metadata and build environment across the two package derivations.
     commonPackageAttrs = {
       pname = "stargaze";
-      version = "1.7.0";
+      version = "1.7.1";
       src = self;
 
       cargoLock.lockFile = ./Cargo.lock;
