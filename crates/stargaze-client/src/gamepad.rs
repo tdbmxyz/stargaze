@@ -329,23 +329,19 @@ fn build_descriptor(device: &Device) -> GamepadDescriptor {
     let id = device.input_id();
     let keys = device
         .supported_keys()
-        .map(|set| set.iter().map(KeyCode::code).collect())
-        .unwrap_or_default();
-    let abs_axes = device
-        .get_absinfo()
-        .map(|iter| {
-            iter.map(|(code, info)| AbsAxisSpec {
-                code: code.0,
-                value: info.value(),
-                minimum: info.minimum(),
-                maximum: info.maximum(),
-                fuzz: info.fuzz(),
-                flat: info.flat(),
-                resolution: info.resolution(),
-            })
-            .collect()
+        .map_or_default(|set| set.iter().map(KeyCode::code).collect());
+    let abs_axes = device.get_absinfo().map_or_default(|iter| {
+        iter.map(|(code, info)| AbsAxisSpec {
+            code: code.0,
+            value: info.value(),
+            minimum: info.minimum(),
+            maximum: info.maximum(),
+            fuzz: info.fuzz(),
+            flat: info.flat(),
+            resolution: info.resolution(),
         })
-        .unwrap_or_default();
+        .collect()
+    });
 
     GamepadDescriptor {
         name: device.name().unwrap_or("Unknown Gamepad").to_string(),
@@ -727,7 +723,9 @@ mod tests {
         assert!(!chord.fired(), "hold time not elapsed yet");
 
         // Backdate both presses past the hold requirement.
-        let past = std::time::Instant::now() - QUIT_CHORD_HOLD * 2;
+        let past = std::time::Instant::now()
+            .checked_sub(QUIT_CHORD_HOLD * 2)
+            .unwrap();
         chord.select_since = Some(past);
         chord.start_since = Some(past);
         assert!(chord.fired());

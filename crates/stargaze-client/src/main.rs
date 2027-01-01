@@ -92,7 +92,7 @@ struct Cli {
     log_progress: bool,
 
     /// Force the launcher UI even when the config file's legacy
-    /// server_address would auto-connect (e.g. to migrate that config
+    /// `server_address` would auto-connect (e.g. to migrate that config
     /// into the host list).
     #[arg(long)]
     gui: bool,
@@ -419,7 +419,7 @@ mod tests {
     }
 
     /// Gaming mode: gamescope's nested compositor never shows native
-    /// Wayland surfaces, so x11 (XWayland) is mandatory.
+    /// Wayland surfaces, so x11 (`XWayland`) is mandatory.
     #[test]
     fn gamescope_socket_forces_x11() {
         assert_eq!(

@@ -180,6 +180,6 @@ mod tests {
         }));
 
         // Tracker is empty afterwards.
-        assert!(tracker.release_all().is_empty());
+        assert_eq!(tracker.release_all(), Vec::<InputEvent>::new());
     }
 }

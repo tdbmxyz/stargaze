@@ -65,7 +65,7 @@ enum Screen {
         draft: HostEntry,
         /// Port edited as text (digits only).
         port_text: String,
-        /// Resolution edited as free-form text ("WIDTHxHEIGHT").
+        /// Resolution edited as free-form text ("`WIDTHxHEIGHT`").
         resolution_text: String,
         /// Framerate edited as free-form text (digits only).
         fps_text: String,
@@ -234,7 +234,21 @@ impl Model {
         Effect::None
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep navigation and validation for the host form together"
+    )]
     fn update_host_edit(&mut self, event: &NavEvent) -> Effect {
+        const FIELD_NAME: usize = 0;
+        const FIELD_ADDRESS: usize = 1;
+        const FIELD_PORT: usize = 2;
+        const FIELD_RESOLUTION: usize = 3;
+        const FIELD_FPS: usize = 4;
+        const FIELD_BITRATE: usize = 5;
+        const FIELD_CODEC: usize = 6;
+        const FIELD_SAVE: usize = 7;
+        const FIELD_CANCEL: usize = 8;
+
         let rects = self.screen_rects();
         let hosts = self.cfg.hosts.len();
         let Screen::HostEdit {
@@ -250,16 +264,6 @@ impl Model {
         else {
             unreachable!()
         };
-        const FIELD_NAME: usize = 0;
-        const FIELD_ADDRESS: usize = 1;
-        const FIELD_PORT: usize = 2;
-        const FIELD_RESOLUTION: usize = 3;
-        const FIELD_FPS: usize = 4;
-        const FIELD_BITRATE: usize = 5;
-        const FIELD_CODEC: usize = 6;
-        const FIELD_SAVE: usize = 7;
-        const FIELD_CANCEL: usize = 8;
-
         if *editing {
             // A text field owns the input until Activate/Back.
             match event {
@@ -584,13 +588,7 @@ fn draw_host_list(model: &Model, statuses: &HostStatuses, focus: &FocusList, ui:
             "{}:{}   {} @ {}fps {}",
             host.address, host.port, host.resolution, host.framerate, host.codec
         );
-        ui.text_right(
-            &details,
-            rect.x() + rect.width() as i32 - 16,
-            y,
-            18,
-            palette::TEXT_DIM,
-        );
+        ui.text_right(&details, rect.right() - 16, y, 18, palette::TEXT_DIM);
     }
     ui.button(rects[hosts.len()], "Add host…", focus.focus == hosts.len());
     ui.button(
@@ -728,6 +726,10 @@ fn session_config(cfg: &ClientConfig, host: &HostEntry) -> ClientConfig {
 /// Returns an error if SDL setup fails; user-facing problems
 /// (connection failures, bad input) stay inside the launcher as
 /// banners.
+#[expect(
+    clippy::too_many_lines,
+    reason = "SDL event handling and launcher effects share the main-thread window lifetime"
+)]
 pub fn run_launcher(
     sdl: &sdl2::Sdl,
     rt: &tokio::runtime::Handle,
@@ -735,6 +737,17 @@ pub fn run_launcher(
     config_path: &Path,
     last_error: Option<String>,
 ) -> anyhow::Result<LauncherOutcome> {
+    // In-flight connection attempt: result receiver, abort handle, the
+    // session config snapshot it was started with, and a display name.
+    struct Connecting {
+        rx: std::sync::mpsc::Receiver<
+            Result<ConnectedSession, stargaze_core::transport::TransportError>,
+        >,
+        task: tokio::task::JoinHandle<()>,
+        session_cfg: ClientConfig,
+        host_name: String,
+    }
+
     let video = sdl.video().map_err(|e| anyhow!("SDL video: {e}"))?;
     // The driver matters for diagnosing "runs but nothing on screen":
     // gamescope only displays XWayland clients, so "wayland" here in
@@ -788,16 +801,6 @@ pub fn run_launcher(
                 pads.push(pad);
             }
         }
-    }
-    // In-flight connection attempt: result receiver, abort handle, the
-    // session config snapshot it was started with, and a display name.
-    struct Connecting {
-        rx: std::sync::mpsc::Receiver<
-            Result<ConnectedSession, stargaze_core::transport::TransportError>,
-        >,
-        task: tokio::task::JoinHandle<()>,
-        session_cfg: ClientConfig,
-        host_name: String,
     }
     let mut connecting: Option<Connecting> = None;
 

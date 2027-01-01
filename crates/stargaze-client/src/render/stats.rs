@@ -442,7 +442,7 @@ pub(super) fn rasterize_overlay(text: &str) -> (Vec<u8>, u32, u32) {
     let height = lines.len() * line_height + 2 * pad;
 
     let mut pixels = vec![0u8; width * height * 4];
-    for px in pixels.chunks_exact_mut(4) {
+    for px in pixels.as_chunks_mut::<4>().0 {
         px.copy_from_slice(&BG);
     }
     for (row, line) in lines.iter().enumerate() {
@@ -676,7 +676,7 @@ mod tests {
         assert_eq!(&pixels[0..4], &[0, 0, 0, 160]);
         // Some glyph pixels exist (opaque light gray).
         assert!(
-            pixels.chunks_exact(4).any(|px| px == [220, 220, 220, 255]),
+            pixels.as_chunks::<4>().0.contains(&[220, 220, 220, 255]),
             "no foreground pixels rasterized"
         );
     }

@@ -30,6 +30,10 @@ use crate::{decode, gamepad, render, usb};
 ///
 /// Returns an error if a decoder or the renderer fails to start or
 /// fails fatally; the session is fully torn down either way.
+#[expect(
+    clippy::too_many_lines,
+    reason = "Session resources share a single ordered teardown path"
+)]
 pub async fn run_session(
     sdl: &sdl2::Sdl,
     cfg: &ClientConfig,
@@ -125,64 +129,63 @@ pub async fn run_session(
     let mut joycons = None;
     let mut passthrough = None;
     let mut volume_watch_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>> = None;
-    let result = match bridge {
-        Err(e) => Err(anyhow!("Failed to spawn input bridge thread: {e}")),
-        Ok(_) => {
-            // Gamepads: evdev pass-through (server clones the real
-            // device) with automatic per-device fallback to SDL →
-            // Xbox 360 emulation. Started before the SDL loop so
-            // devices present at startup are grabbed before SDL
-            // delivers their hotplug events.
-            let gamepads = gamepad::SharedGamepads::new();
-            if cfg.joycon2_ble {
-                joycons = Some(crate::joycon2::Reader::start(
-                    cfg,
-                    gamepads.clone(),
-                    sdl_input_tx.clone(),
-                ));
-            }
-            sdl2::hint::set(
-                "SDL_JOYSTICK_HIDAPI_COMBINE_JOY_CONS",
-                if cfg.split_joycons { "0" } else { "1" },
-            );
-            // Escape hatch for the handoff: the tunneled controller
-            // can't carry Select+Start locally, but the volume keys
-            // stay local.
-            if builtin_handoff {
-                volume_watch_stop = Some(gamepad::start_volume_quit_watch(gamepads.clone()));
-            }
-            if builtin_handoff {
-                // Full handoff: the controls travel as a real USB device;
-                // emulating Steam's (now orphaned) local virtual gamepad
-                // on top would put ghost controllers next to the genuine
-                // one on the server.
-                info!(
-                    "Built-in controller handoff: skipping gamepad \
-                     pass-through and Xbox 360 emulation"
-                );
-            } else if cfg.gamepad_passthrough {
-                passthrough = Some(gamepad::start_passthrough(
-                    gamepads.clone(),
-                    sdl_input_tx.clone(),
-                ));
-            } else {
-                info!("Gamepad pass-through disabled; using Xbox 360 emulation");
-            }
-            run_decoders_and_renderer(
-                sdl,
+    let result = if let Err(e) = bridge {
+        Err(anyhow!("Failed to spawn input bridge thread: {e}"))
+    } else {
+        // Gamepads: evdev pass-through (server clones the real
+        // device) with automatic per-device fallback to SDL →
+        // Xbox 360 emulation. Started before the SDL loop so
+        // devices present at startup are grabbed before SDL
+        // delivers their hotplug events.
+        let gamepads = gamepad::SharedGamepads::new();
+        if cfg.joycon2_ble {
+            joycons = Some(crate::joycon2::Reader::start(
                 cfg,
-                &session_params,
-                video_frames,
-                audio_frames,
-                sdl_input_tx,
-                decoder_idr_tx,
-                rtt_probe,
-                net_stats,
-                stats_file,
-                &gamepads,
-                !builtin_handoff,
-            )
+                gamepads.clone(),
+                sdl_input_tx.clone(),
+            ));
         }
+        sdl2::hint::set(
+            "SDL_JOYSTICK_HIDAPI_COMBINE_JOY_CONS",
+            if cfg.split_joycons { "0" } else { "1" },
+        );
+        // Escape hatch for the handoff: the tunneled controller
+        // can't carry Select+Start locally, but the volume keys
+        // stay local.
+        if builtin_handoff {
+            volume_watch_stop = Some(gamepad::start_volume_quit_watch(gamepads.clone()));
+        }
+        if builtin_handoff {
+            // Full handoff: the controls travel as a real USB device;
+            // emulating Steam's (now orphaned) local virtual gamepad
+            // on top would put ghost controllers next to the genuine
+            // one on the server.
+            info!(
+                "Built-in controller handoff: skipping gamepad \
+                 pass-through and Xbox 360 emulation"
+            );
+        } else if cfg.gamepad_passthrough {
+            passthrough = Some(gamepad::start_passthrough(
+                gamepads.clone(),
+                sdl_input_tx.clone(),
+            ));
+        } else {
+            info!("Gamepad pass-through disabled; using Xbox 360 emulation");
+        }
+        run_decoders_and_renderer(
+            sdl,
+            cfg,
+            &session_params,
+            video_frames,
+            audio_frames,
+            sdl_input_tx,
+            &decoder_idr_tx,
+            rtt_probe,
+            net_stats,
+            stats_file,
+            &gamepads,
+            !builtin_handoff,
+        )
     };
 
     info!("Shutting down session");
@@ -227,7 +230,7 @@ fn run_decoders_and_renderer(
     video_frames: tokio::sync::mpsc::Receiver<stargaze_core::transport::ReassembledFrame>,
     audio_frames: tokio::sync::mpsc::Receiver<stargaze_core::transport::ReassembledFrame>,
     sdl_input_tx: std::sync::mpsc::Sender<stargaze_core::input::InputEvent>,
-    decoder_idr_tx: tokio::sync::mpsc::Sender<()>,
+    decoder_idr_tx: &tokio::sync::mpsc::Sender<()>,
     rtt_probe: crate::transport::RttProbe,
     net_stats: std::sync::Arc<crate::transport::NetStats>,
     stats_file: Option<std::path::PathBuf>,
@@ -285,7 +288,7 @@ fn run_decoders_and_renderer(
             &session_commands,
             &zero_copy,
             gamepads,
-            &decoder_idr_tx,
+            decoder_idr_tx,
             emulate_gamepads,
         )
     });

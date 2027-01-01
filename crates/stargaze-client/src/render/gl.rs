@@ -779,8 +779,7 @@ fn init_egl() -> Option<EglState> {
 
     let extensions = egl
         .query_string(Some(display), khronos_egl::EXTENSIONS)
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|s| s.to_string_lossy().into_owned());
     if !extensions.contains("EGL_EXT_image_dma_buf_import") {
         info!("EGL_EXT_image_dma_buf_import missing, no zero-copy rendering");
         return None;
@@ -1166,7 +1165,7 @@ mod tests {
             let mut uv = vec![0u8; cw * ch * 2];
             for (row, chunk) in uv.chunks_exact_mut(cw * 2).enumerate() {
                 let (_, u, v) = if row < ch / 2 { red } else { green };
-                for pair in chunk.chunks_exact_mut(2) {
+                for pair in chunk.as_chunks_mut::<2>().0 {
                     pair[0] = u;
                     pair[1] = v;
                 }

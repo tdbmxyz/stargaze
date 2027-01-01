@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+static RENDER_DIAG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::anyhow;
@@ -61,8 +63,7 @@ impl Controllers {
     ) {
         let (vendor, product) = joystick_subsystem
             .device_guid(joystick_index)
-            .map(|guid| guid_vendor_product(&guid.raw().data))
-            .unwrap_or_default();
+            .map_or_default(|guid| guid_vendor_product(&guid.raw().data));
         let path = i32::try_from(joystick_index).ok().and_then(|index| {
             // SAFETY: SDL is initialized on this thread. Copy its borrowed
             // string before calling SDL again. Some backends return null.
@@ -296,7 +297,6 @@ impl CanvasBackend {
             }
         };
 
-        static RENDER_DIAG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let rn = RENDER_DIAG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if rn < 5 {
             info!(
