@@ -20,23 +20,19 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: DeterminateSystems/nix-installer-action@v16
+      - uses: nixbuild/nix-quick-install-action@v36
 
       # Restore the Nix store persisted by CI (falling back to the check
       # job's caches) so release builds don't start from an empty store.
-      - uses: nix-community/cache-nix-action@v6
+      - uses: nix-community/cache-nix-action@v7
         with:
           primary-key: nix-release-${{ runner.os }}-${{ hashFiles('flake.lock', 'flake.nix') }}
           restore-prefixes-first-match: |
             nix-release-${{ runner.os }}-
             nix-check-${{ runner.os }}-
           gc-max-store-size-linux: 6G
-          purge: true
-          purge-prefixes: nix-release-${{ runner.os }}-
-          purge-created: 0
-          purge-primary-key: never
 
       - name: Check tag matches workspace version
         run: |
@@ -59,7 +55,7 @@ jobs:
           echo "ARTIFACT=$artifact" >> "$GITHUB_ENV"
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
           files: |
