@@ -234,7 +234,7 @@ impl InputTest {
             );
             ui.text(&self.status, 80, 189, 18, palette::ACCENT);
         }
-        if pads.is_empty() {
+        if pads.is_empty() && !cfg.joycon2_ble {
             ui.text("No SDL gamepads detected", 80, 250, 22, palette::TEXT_DIM);
         }
         let mut y = 242;
