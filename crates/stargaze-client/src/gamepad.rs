@@ -28,7 +28,7 @@
 //! is disabled, unavailable, or the device uses Bluetooth, SDL → Xbox 360
 //! emulation remains the fallback.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -106,16 +106,15 @@ pub enum PadKey {
     Sdl(u32),
     /// Evdev device node (pass-through path).
     Evdev(PathBuf),
+    /// Combined BLE pair or left half (false), separate right half (true).
+    JoyCon2(bool),
 }
 
 struct SharedState {
     /// `slots[i]` holds the key occupying slot `i`.
     slots: [Option<PadKey>; MAX_GAMEPADS as usize],
-    /// (vendor, product) pairs of devices currently grabbed by the
-    /// pass-through path; the SDL loop skips these.
-    grabbed: HashSet<(u16, u16)>,
-    /// Device nodes currently owned by a pass-through reader thread.
-    active_nodes: HashSet<PathBuf>,
+    /// One entry per grab, including multiple pads of the same model.
+    active_nodes: HashMap<PathBuf, (u16, u16)>,
     /// Nodes the scanner decided to leave alone (Valve devices, grab
     /// failures), so the decision is logged once instead of every scan.
     /// Pruned when the node disappears, giving re-plugged devices a
@@ -146,8 +145,7 @@ impl SharedGamepads {
         Arc::new(Self {
             state: Mutex::new(SharedState {
                 slots: [const { None }; MAX_GAMEPADS as usize],
-                grabbed: HashSet::new(),
-                active_nodes: HashSet::new(),
+                active_nodes: HashMap::new(),
                 ignored_nodes: HashSet::new(),
                 lost: HashSet::new(),
             }),
@@ -217,8 +215,9 @@ impl SharedGamepads {
         self.state
             .lock()
             .unwrap()
-            .grabbed
-            .contains(&(vendor, product))
+            .active_nodes
+            .values()
+            .any(|id| *id == (vendor, product))
     }
 
     /// Monotonic counter, bumped whenever the grabbed set changes.
@@ -247,8 +246,7 @@ impl SharedGamepads {
 
     fn mark_grabbed(&self, node: PathBuf, vendor: u16, product: u16) {
         let mut state = self.state.lock().unwrap();
-        state.grabbed.insert((vendor, product));
-        state.active_nodes.insert(node);
+        state.active_nodes.insert(node, (vendor, product));
         // The device is passed through (again); clear any stale loss.
         state.lost.remove(&(vendor, product));
         self.generation.fetch_add(1, Ordering::Release);
@@ -258,15 +256,29 @@ impl SharedGamepads {
         self.state.lock().unwrap().lost.insert((vendor, product));
     }
 
-    fn unmark_grabbed(&self, node: &PathBuf, vendor: u16, product: u16) {
+    fn unmark_grabbed(&self, node: &PathBuf) {
         let mut state = self.state.lock().unwrap();
-        state.grabbed.remove(&(vendor, product));
         state.active_nodes.remove(node);
         self.generation.fetch_add(1, Ordering::Release);
     }
 
+    pub(crate) fn owns_controller(
+        &self,
+        node: Option<&std::path::Path>,
+        vendor: u16,
+        product: u16,
+    ) -> bool {
+        // HIDAPI paths aren't event nodes. Fall back to the model there.
+        match node {
+            Some(path) if path.starts_with("/dev/input") => {
+                self.state.lock().unwrap().active_nodes.contains_key(path)
+            }
+            _ => self.is_grabbed(vendor, product),
+        }
+    }
+
     fn is_active_node(&self, node: &PathBuf) -> bool {
-        self.state.lock().unwrap().active_nodes.contains(node)
+        self.state.lock().unwrap().active_nodes.contains_key(node)
     }
 
     fn active_node_count(&self) -> usize {
@@ -317,23 +329,19 @@ fn build_descriptor(device: &Device) -> GamepadDescriptor {
     let id = device.input_id();
     let keys = device
         .supported_keys()
-        .map(|set| set.iter().map(KeyCode::code).collect())
-        .unwrap_or_default();
-    let abs_axes = device
-        .get_absinfo()
-        .map(|iter| {
-            iter.map(|(code, info)| AbsAxisSpec {
-                code: code.0,
-                value: info.value(),
-                minimum: info.minimum(),
-                maximum: info.maximum(),
-                fuzz: info.fuzz(),
-                flat: info.flat(),
-                resolution: info.resolution(),
-            })
-            .collect()
+        .map_or_default(|set| set.iter().map(KeyCode::code).collect());
+    let abs_axes = device.get_absinfo().map_or_default(|iter| {
+        iter.map(|(code, info)| AbsAxisSpec {
+            code: code.0,
+            value: info.value(),
+            minimum: info.minimum(),
+            maximum: info.maximum(),
+            fuzz: info.fuzz(),
+            flat: info.flat(),
+            resolution: info.resolution(),
         })
-        .unwrap_or_default();
+        .collect()
+    });
 
     GamepadDescriptor {
         name: device.name().unwrap_or("Unknown Gamepad").to_string(),
@@ -522,6 +530,12 @@ fn claim_device(
 ) {
     let descriptor = build_descriptor(&device);
 
+    // SDL HIDAPI combines grip halves into 057e:2068. Cloning the
+    // individual event nodes would create extra controllers.
+    if descriptor.vendor == 0x057e && matches!(descriptor.product, 0x2066..=0x2068) {
+        shared.mark_ignored(path);
+        return;
+    }
     if descriptor.vendor == VALVE_VENDOR_ID {
         // A server-side evdev clone of a Valve controller is invisible
         // to games (no SDL mapping; hosts drive these via Steam/hidraw),
@@ -573,16 +587,22 @@ fn claim_device(
         descriptor: descriptor.clone(),
     };
     if input_tx.send(announce).is_err() {
+        shared.release(&key);
+        shared.unmark_grabbed(&path);
         return; // Transport gone; the session is ending.
     }
 
-    let shared = Arc::clone(shared);
-    let input_tx = input_tx.clone();
+    let reader = Arc::clone(shared);
+    let tx = input_tx.clone();
+    let node = path.clone();
     let stop = Arc::clone(stop);
     let spawned = std::thread::Builder::new()
         .name(format!("stargaze-pad{pad}"))
-        .spawn(move || read_loop(&shared, &input_tx, &path, device, pad, &descriptor, &stop));
+        .spawn(move || read_loop(&reader, &tx, &node, device, pad, &descriptor, &stop));
     if let Err(e) = spawned {
+        let _ = input_tx.send(InputEvent::GamepadDisconnected { pad });
+        shared.release(&key);
+        shared.unmark_grabbed(&path);
         warn!("Failed to spawn gamepad reader thread: {e}");
     }
 }
@@ -686,7 +706,7 @@ fn read_loop(
         }
     }
     shared.release(&PadKey::Evdev(path.clone()));
-    shared.unmark_grabbed(path, descriptor.vendor, descriptor.product);
+    shared.unmark_grabbed(path);
 }
 
 #[cfg(test)]
@@ -703,7 +723,9 @@ mod tests {
         assert!(!chord.fired(), "hold time not elapsed yet");
 
         // Backdate both presses past the hold requirement.
-        let past = std::time::Instant::now() - QUIT_CHORD_HOLD * 2;
+        let past = std::time::Instant::now()
+            .checked_sub(QUIT_CHORD_HOLD * 2)
+            .unwrap();
         chord.select_since = Some(past);
         chord.start_since = Some(past);
         assert!(chord.fired());
@@ -770,7 +792,17 @@ mod tests {
         assert!(shared.is_grabbed(0x28de, 0x1102));
         assert!(shared.generation() > gen0);
 
-        shared.unmark_grabbed(&PathBuf::from("/dev/input/event9"), 0x28de, 0x1102);
+        let other = PathBuf::from("/dev/input/event10");
+        shared.mark_grabbed(other.clone(), 0x28de, 0x1102);
+        shared.unmark_grabbed(&PathBuf::from("/dev/input/event9"));
+        assert!(shared.is_grabbed(0x28de, 0x1102));
+        assert!(shared.owns_controller(Some(&other), 0x28de, 0x1102));
+        assert!(!shared.owns_controller(
+            Some(std::path::Path::new("/dev/input/event9")),
+            0x28de,
+            0x1102
+        ));
+        shared.unmark_grabbed(&other);
         assert!(!shared.is_grabbed(0x28de, 0x1102));
     }
 

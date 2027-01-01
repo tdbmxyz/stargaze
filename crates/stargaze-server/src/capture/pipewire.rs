@@ -1,4 +1,6 @@
 use std::io::Cursor;
+static PW_DIAG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 use std::os::fd::FromRawFd;
 use std::os::unix::io::OwnedFd;
 use std::sync::Arc;
@@ -742,7 +744,7 @@ pub fn run_capture_stream(
             let chunk_stride = d.chunk().stride();
             let chunk_offset = d.chunk().offset();
 
-            static PW_DIAG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
             let pn = PW_DIAG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if pn < 3 {
                 info!(

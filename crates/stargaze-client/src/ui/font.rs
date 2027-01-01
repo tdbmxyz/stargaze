@@ -1,5 +1,5 @@
 //! Text rendering for the launcher UI: fontdue rasterization of an
-//! embedded DejaVu Sans, cached as per-glyph SDL textures.
+//! embedded `DejaVu` Sans, cached as per-glyph SDL textures.
 //!
 //! Glyphs are rasterized once per (character, pixel size) into white
 //! ARGB textures whose alpha channel carries the coverage, then tinted
@@ -19,7 +19,7 @@ use sdl2::rect::Rect;
 use sdl2::render::{BlendMode, Canvas, Texture, TextureCreator};
 use sdl2::video::{Window, WindowContext};
 
-/// DejaVu Sans, embedded so the AppImage needs no font on the host.
+/// `DejaVu` Sans, embedded so the `AppImage` needs no font on the host.
 /// License: assets/fonts/LICENSE-DejaVu (Bitstream Vera derivative).
 const FONT_BYTES: &[u8] = include_bytes!("../../../../assets/fonts/DejaVuSans.ttf");
 
@@ -41,6 +41,13 @@ pub struct TextRenderer {
     cache: HashMap<(char, u16), Glyph>,
 }
 
+// Fontdue exposes fractional glyph advances. SDL accepts integer pixels.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "Round glyph metrics to pixels, saturating negative extents to zero"
+)]
 impl TextRenderer {
     /// # Errors
     ///
@@ -66,6 +73,11 @@ impl TextRenderer {
     }
 
     /// Line height (ascent to descent) at `px` pixels.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the embedded font lacks horizontal metrics.
+    #[must_use]
     pub fn line_height(&self, px: u16) -> u32 {
         let metrics = self
             .font
@@ -76,6 +88,10 @@ impl TextRenderer {
 
     /// Draws `text` with its top-left corner at (x, y). Returns the
     /// x-advance of the drawn text in pixels.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the embedded font lacks horizontal metrics.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -113,7 +129,12 @@ impl TextRenderer {
             {
                 texture.set_color_mod(color.r, color.g, color.b);
                 texture.set_alpha_mod(color.a);
-                let dst = Rect::new(pen.round() as i32 + xmin, baseline - ymin - h as i32, w, h);
+                let dst = Rect::new(
+                    pen.round() as i32 + xmin,
+                    baseline - ymin - i32::try_from(h).unwrap_or(i32::MAX),
+                    w,
+                    h,
+                );
                 let _ = canvas.copy(texture, None, dst);
             }
             pen += advance;
@@ -138,8 +159,8 @@ impl TextRenderer {
             };
             Glyph {
                 texture,
-                width: metrics.width as u32,
-                height: metrics.height as u32,
+                width: u32::try_from(metrics.width).unwrap_or_default(),
+                height: u32::try_from(metrics.height).unwrap_or_default(),
                 xmin: metrics.xmin,
                 ymin: metrics.ymin,
                 advance: metrics.advance_width,
@@ -170,8 +191,8 @@ impl GlyphTexture for TextureCreator<WindowContext> {
         let mut texture = self
             .create_texture_static(
                 PixelFormatEnum::ABGR8888,
-                metrics.width as u32,
-                metrics.height as u32,
+                u32::try_from(metrics.width).unwrap_or_default(),
+                u32::try_from(metrics.height).unwrap_or_default(),
             )
             .map_err(|e| e.to_string())?;
         texture

@@ -38,6 +38,10 @@ pub enum SessionOutcome {
 ///
 /// Returns an error if SDL2 initialization, window creation, or rendering fails.
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Own the renderer resources for the duration of this public blocking call"
+)]
 pub fn start_renderer(
     sdl: &sdl2::Sdl,
     config: &DecoderConfig,

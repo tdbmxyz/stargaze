@@ -737,9 +737,9 @@ mod tests {
                 for y in 0..height {
                     for x in 0..width {
                         let offset = (y * stride + x * 4) as usize;
-                        data[offset] = ((x + i) % 256) as u8; // B
-                        data[offset + 1] = ((y + i) % 256) as u8; // G
-                        data[offset + 2] = ((x + y + i) % 256) as u8; // R
+                        data[offset] = (x + i).to_le_bytes()[0]; // B
+                        data[offset + 1] = (y + i).to_le_bytes()[0]; // G
+                        data[offset + 2] = (x + y + i).to_le_bytes()[0]; // R
                         data[offset + 3] = 255; // A
                     }
                 }
@@ -838,10 +838,42 @@ mod tests {
     /// ```
     #[tokio::test]
     #[ignore = "requires NVIDIA GPU with NVENC support"]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Single hardware scenario with paired decoder runs"
+    )]
     async fn test_decode_recovery_after_loss() {
         use stargaze_core::capture::{Frame, PixelFormat};
         use stargaze_core::encode::{EncodedPacket, EncoderConfig};
         use tokio::sync::mpsc;
+
+        fn decode_stream(packets: &[&EncodedPacket], flush_before_keyframe: bool) -> usize {
+            let codec = ffmpeg_next::codec::decoder::find(ffmpeg_next::codec::Id::HEVC)
+                .expect("hevc decoder");
+            let ctx = ffmpeg_next::codec::context::Context::new_with_codec(codec);
+            let mut decoder = ctx.decoder().video().expect("video decoder");
+            let mut output = 0usize;
+            for pkt in packets {
+                if pkt.is_keyframe && flush_before_keyframe {
+                    decoder.flush();
+                }
+                let mut packet = ffmpeg_next::Packet::copy(&pkt.data);
+                packet.set_pts(Some(pkt.pts.cast_signed()));
+                if decoder.send_packet(&packet).is_err() {
+                    continue;
+                }
+                let mut frame = ffmpeg_next::frame::Video::empty();
+                while decoder.receive_frame(&mut frame).is_ok() {
+                    output += 1;
+                }
+            }
+            let _ = decoder.send_eof();
+            let mut frame = ffmpeg_next::frame::Video::empty();
+            while decoder.receive_frame(&mut frame).is_ok() {
+                output += 1;
+            }
+            output
+        }
 
         init_tracing();
 
@@ -872,7 +904,7 @@ mod tests {
                     let _ = idr_tx.send(1);
                 }
                 // Vary content so deltas are non-trivial.
-                let data = vec![((i * 7) % 256) as u8; (stride * height) as usize];
+                let data = vec![(i * 7).to_le_bytes()[0]; (stride * height) as usize];
                 let frame = Frame::CpuMapped {
                     data,
                     width,
@@ -921,34 +953,6 @@ mod tests {
             .filter(|(i, _)| !lost.contains(i))
             .map(|(_, p)| p)
             .collect();
-
-        fn decode_stream(packets: &[&EncodedPacket], flush_before_keyframe: bool) -> usize {
-            let codec = ffmpeg_next::codec::decoder::find(ffmpeg_next::codec::Id::HEVC)
-                .expect("hevc decoder");
-            let ctx = ffmpeg_next::codec::context::Context::new_with_codec(codec);
-            let mut decoder = ctx.decoder().video().expect("video decoder");
-            let mut output = 0usize;
-            for pkt in packets {
-                if pkt.is_keyframe && flush_before_keyframe {
-                    decoder.flush();
-                }
-                let mut packet = ffmpeg_next::Packet::copy(&pkt.data);
-                packet.set_pts(Some(pkt.pts.cast_signed()));
-                if decoder.send_packet(&packet).is_err() {
-                    continue;
-                }
-                let mut frame = ffmpeg_next::frame::Video::empty();
-                while decoder.receive_frame(&mut frame).is_ok() {
-                    output += 1;
-                }
-            }
-            let _ = decoder.send_eof();
-            let mut frame = ffmpeg_next::frame::Video::empty();
-            while decoder.receive_frame(&mut frame).is_ok() {
-                output += 1;
-            }
-            output
-        }
 
         let without_flush = decode_stream(&survivors, false);
         let with_flush = decode_stream(&survivors, true);
@@ -1010,7 +1014,7 @@ mod tests {
                     // Session handshake requests a different bitrate.
                     let _ = bitrate_tx.send(8);
                 }
-                let data = vec![((i * 5) % 256) as u8; (stride * height) as usize];
+                let data = vec![(i * 5).to_le_bytes()[0]; (stride * height) as usize];
                 let frame = Frame::CpuMapped {
                     data,
                     width,
@@ -1098,7 +1102,7 @@ mod tests {
                     let _ = idr_tx.send(2);
                 }
 
-                let data = vec![((i * 3) % 256) as u8; (stride * height) as usize];
+                let data = vec![(i * 3).to_le_bytes()[0]; (stride * height) as usize];
                 let frame = Frame::CpuMapped {
                     data,
                     width,

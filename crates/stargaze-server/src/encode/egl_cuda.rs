@@ -36,7 +36,7 @@ const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 const EGL_PLATFORM_DEVICE_EXT: khronos_egl::Enum = 0x313F;
 
 /// `EGL_PLATFORM_GBM_KHR` (0x31D7) — platform type for GBM-backed display.
-/// Required for DMA-BUF import on NVIDIA (unlike DEVICE_EXT, GBM integrates with DRM/KMS).
+/// Required for DMA-BUF import on NVIDIA (unlike `DEVICE_EXT`, GBM integrates with DRM/KMS).
 const EGL_PLATFORM_GBM_KHR: khronos_egl::Enum = 0x31D7;
 
 /// `GL_TEXTURE_EXTERNAL_OES` (0x8D65) — required by NVIDIA for DMA-BUF EGL image binding.
@@ -718,12 +718,25 @@ impl EglCudaBridge {
     ///
     /// Must be called after CUDA context is already active on this thread
     /// (i.e., after `cuCtxPushCurrent`).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep ordered EGL and CUDA resource initialization together"
+    )]
     pub(crate) fn new_color(
         width: u32,
         height: u32,
         cuda_ctx: cudarc::driver::sys::CUcontext,
         hdr: bool,
     ) -> Result<Self, EncodeError> {
+        // EGL_CONTEXT_CLIENT_VERSION (0x3098) — same as EGL_CONTEXT_MAJOR_VERSION.
+        // Request OpenGL 3.x compatibility profile (no minor version), matching Sunshine.
+        // Specifying MAJOR+MINOR gives a core profile where GL_OES_EGL_image may fail.
+        const EGL_CONTEXT_CLIENT_VERSION: khronos_egl::Int = 0x3098;
+
+        let gl_width = i32::try_from(width)
+            .map_err(|_| EncodeError::InitError("width exceeds GLsizei".into()))?;
+        let gl_height = i32::try_from(height)
+            .map_err(|_| EncodeError::InitError("height exceeds GLsizei".into()))?;
         // Step 1: Load EGL dynamically.
         let egl = unsafe {
             khronos_egl::DynamicInstance::<khronos_egl::EGL1_5>::load_required_from_filename(
@@ -779,10 +792,6 @@ impl EglCudaBridge {
             .map_err(|e| EncodeError::InitError(format!("eglChooseConfig failed: {e}")))?
             .ok_or_else(|| EncodeError::InitError("No suitable EGL config found".to_string()))?;
 
-        // EGL_CONTEXT_CLIENT_VERSION (0x3098) — same as EGL_CONTEXT_MAJOR_VERSION.
-        // Request OpenGL 3.x compatibility profile (no minor version), matching Sunshine.
-        // Specifying MAJOR+MINOR gives a core profile where GL_OES_EGL_image may fail.
-        const EGL_CONTEXT_CLIENT_VERSION: khronos_egl::Int = 0x3098;
         let ctx_attribs = [EGL_CONTEXT_CLIENT_VERSION, 3, khronos_egl::NONE];
         let context = egl
             .create_context(display, config, None, &ctx_attribs)
@@ -837,9 +846,9 @@ impl EglCudaBridge {
 
             // glGetString(GL_EXTENSIONS) is invalid in core profile — use glGetStringi.
             let mut num_ext: gl::types::GLint = 0;
-            gl::GetIntegerv(gl::NUM_EXTENSIONS, &mut num_ext);
+            gl::GetIntegerv(gl::NUM_EXTENSIONS, &raw mut num_ext);
             let mut has_egl_image = false;
-            for i in 0..num_ext as gl::types::GLuint {
+            for i in 0..u32::try_from(num_ext).unwrap_or_default() {
                 let ext = gl::GetStringi(gl::EXTENSIONS, i);
                 if !ext.is_null() {
                     let name = std::ffi::CStr::from_ptr(ext.cast());
@@ -865,14 +874,14 @@ impl EglCudaBridge {
         // Step 6: Create persistent GL texture (RGBA8, sized to frame).
         let texture_id = unsafe {
             let mut tex = 0;
-            gl::GenTextures(1, &mut tex);
+            gl::GenTextures(1, &raw mut tex);
             gl::BindTexture(gl::TEXTURE_2D, tex);
             gl::TexImage2D(
                 gl::TEXTURE_2D,
                 0,
-                if hdr { gl::RGBA16 } else { gl::RGBA8 } as i32,
-                width as i32,
-                height as i32,
+                (if hdr { gl::RGBA16 } else { gl::RGBA8 }).cast_signed(),
+                gl_width,
+                gl_height,
                 0,
                 gl::RGBA,
                 if hdr {
@@ -882,10 +891,26 @@ impl EglCudaBridge {
                 },
                 ptr::null(),
             );
-            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::LINEAR as i32);
-            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::LINEAR as i32);
-            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::CLAMP_TO_EDGE as i32);
-            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, gl::CLAMP_TO_EDGE as i32);
+            gl::TexParameteri(
+                gl::TEXTURE_2D,
+                gl::TEXTURE_MIN_FILTER,
+                gl::LINEAR.cast_signed(),
+            );
+            gl::TexParameteri(
+                gl::TEXTURE_2D,
+                gl::TEXTURE_MAG_FILTER,
+                gl::LINEAR.cast_signed(),
+            );
+            gl::TexParameteri(
+                gl::TEXTURE_2D,
+                gl::TEXTURE_WRAP_S,
+                gl::CLAMP_TO_EDGE.cast_signed(),
+            );
+            gl::TexParameteri(
+                gl::TEXTURE_2D,
+                gl::TEXTURE_WRAP_T,
+                gl::CLAMP_TO_EDGE.cast_signed(),
+            );
             gl::BindTexture(gl::TEXTURE_2D, 0);
 
             let err = gl::GetError();
@@ -898,7 +923,7 @@ impl EglCudaBridge {
         };
         debug!(texture_id, width, height, "Created persistent GL texture");
 
-        let (shader_program, quad_vao, quad_vbo) = unsafe { Self::create_blit_resources()? };
+        let (shader_program, quad_vao, vertex_buffer) = unsafe { Self::create_blit_resources()? };
 
         // Step 7: Push CUDA context and register GL texture.
         unsafe {
@@ -915,7 +940,7 @@ impl EglCudaBridge {
         let cuda_resource = unsafe {
             let mut resource: CUgraphicsResource = ptr::null_mut();
             let res = register_image_fn(
-                &mut resource,
+                &raw mut resource,
                 texture_id,
                 gl::TEXTURE_2D,
                 0x00, // CU_GRAPHICS_REGISTER_FLAGS_NONE
@@ -923,7 +948,7 @@ impl EglCudaBridge {
             if res != cudarc::driver::sys::CUresult::CUDA_SUCCESS {
                 // Pop CUDA context before returning error.
                 let mut old: cudarc::driver::sys::CUcontext = ptr::null_mut();
-                cudarc::driver::sys::cuCtxPopCurrent_v2(&mut old);
+                cudarc::driver::sys::cuCtxPopCurrent_v2(&raw mut old);
                 return Err(EncodeError::InitError(format!(
                     "cuGraphicsGLRegisterImage failed: {res:?}"
                 )));
@@ -936,7 +961,7 @@ impl EglCudaBridge {
             if res != cudarc::driver::sys::CUresult::CUDA_SUCCESS {
                 cudarc::driver::sys::cuGraphicsUnregisterResource(resource);
                 let mut old: cudarc::driver::sys::CUcontext = ptr::null_mut();
-                cudarc::driver::sys::cuCtxPopCurrent_v2(&mut old);
+                cudarc::driver::sys::cuCtxPopCurrent_v2(&raw mut old);
                 return Err(EncodeError::InitError(format!(
                     "cuGraphicsResourceSetMapFlags failed: {res:?}"
                 )));
@@ -961,7 +986,7 @@ impl EglCudaBridge {
 
         unsafe {
             let mut old: cudarc::driver::sys::CUcontext = ptr::null_mut();
-            cudarc::driver::sys::cuCtxPopCurrent_v2(&mut old);
+            cudarc::driver::sys::cuCtxPopCurrent_v2(&raw mut old);
         }
 
         info!(
@@ -984,7 +1009,7 @@ impl EglCudaBridge {
             dmabuf_modifiers_supported,
             shader_program,
             quad_vao,
-            quad_vbo,
+            quad_vbo: vertex_buffer,
             gbm_device,
             gbm_destroy_fn,
             drm_fd,
@@ -1037,11 +1062,11 @@ impl EglCudaBridge {
                     gl::CompileShader(shader);
 
                     let mut ok: gl::types::GLint = 0;
-                    gl::GetShaderiv(shader, gl::COMPILE_STATUS, &mut ok);
+                    gl::GetShaderiv(shader, gl::COMPILE_STATUS, &raw mut ok);
                     if ok == 0 {
                         let mut len: gl::types::GLint = 0;
-                        gl::GetShaderiv(shader, gl::INFO_LOG_LENGTH, &mut len);
-                        let mut buf = vec![0u8; len as usize];
+                        gl::GetShaderiv(shader, gl::INFO_LOG_LENGTH, &raw mut len);
+                        let mut buf = vec![0u8; usize::try_from(len).unwrap_or_default()];
                         gl::GetShaderInfoLog(shader, len, ptr::null_mut(), buf.as_mut_ptr().cast());
                         gl::DeleteShader(shader);
                         let log = String::from_utf8_lossy(&buf);
@@ -1063,11 +1088,11 @@ impl EglCudaBridge {
             gl::LinkProgram(program);
 
             let mut ok: gl::types::GLint = 0;
-            gl::GetProgramiv(program, gl::LINK_STATUS, &mut ok);
+            gl::GetProgramiv(program, gl::LINK_STATUS, &raw mut ok);
             if ok == 0 {
                 let mut len: gl::types::GLint = 0;
-                gl::GetProgramiv(program, gl::INFO_LOG_LENGTH, &mut len);
-                let mut buf = vec![0u8; len as usize];
+                gl::GetProgramiv(program, gl::INFO_LOG_LENGTH, &raw mut len);
+                let mut buf = vec![0u8; usize::try_from(len).unwrap_or_default()];
                 gl::GetProgramInfoLog(program, len, ptr::null_mut(), buf.as_mut_ptr().cast());
                 gl::DeleteProgram(program);
                 gl::DeleteShader(vs);
@@ -1091,14 +1116,15 @@ impl EglCudaBridge {
 
             let mut vao = 0;
             let mut vbo = 0;
-            gl::GenVertexArrays(1, &mut vao);
-            gl::GenBuffers(1, &mut vbo);
+            gl::GenVertexArrays(1, &raw mut vao);
+            gl::GenBuffers(1, &raw mut vbo);
 
             gl::BindVertexArray(vao);
             gl::BindBuffer(gl::ARRAY_BUFFER, vbo);
             gl::BufferData(
                 gl::ARRAY_BUFFER,
-                (quad_verts.len() * std::mem::size_of::<f32>()) as gl::types::GLsizeiptr,
+                isize::try_from(std::mem::size_of_val(&quad_verts))
+                    .expect("fixed quad fits GLsizeiptr"),
                 quad_verts.as_ptr().cast(),
                 gl::STATIC_DRAW,
             );
@@ -1139,8 +1165,7 @@ impl EglCudaBridge {
         let client_exts = egl
             .query_string(None, khronos_egl::EXTENSIONS)
             .ok()
-            .map(|c| c.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|c| c.to_string_lossy().into_owned());
 
         let has_device_enum = client_exts.contains("EGL_EXT_device_enumeration")
             || client_exts.contains("EGL_EXT_device_base");
@@ -1262,7 +1287,7 @@ impl EglCudaBridge {
             })?;
 
         let mut num_devices: khronos_egl::Int = 0;
-        if unsafe { query_fn(0, ptr::null_mut(), &mut num_devices) } == khronos_egl::FALSE {
+        if unsafe { query_fn(0, ptr::null_mut(), &raw mut num_devices) } == khronos_egl::FALSE {
             return Err(EncodeError::InitError(
                 "eglQueryDevicesEXT(count) failed".to_string(),
             ));
@@ -1271,8 +1296,13 @@ impl EglCudaBridge {
             return Err(EncodeError::InitError("No EGL devices found".to_string()));
         }
 
-        let mut devices: Vec<*mut c_void> = vec![ptr::null_mut(); num_devices as usize];
-        if unsafe { query_fn(num_devices, devices.as_mut_ptr(), &mut num_devices) }
+        let mut devices: Vec<*mut c_void> = vec![
+            ptr::null_mut();
+            usize::try_from(num_devices).map_err(|_| {
+                EncodeError::InitError("negative EGL device count".into())
+            })?
+        ];
+        if unsafe { query_fn(num_devices, devices.as_mut_ptr(), &raw mut num_devices) }
             == khronos_egl::FALSE
         {
             return Err(EncodeError::InitError(
@@ -1442,7 +1472,7 @@ impl EglCudaBridge {
             khronos_egl::HEIGHT as khronos_egl::Attrib,
             info.height as khronos_egl::Attrib,
             EGL_DMA_BUF_PLANE0_FD_EXT,
-            info.fd.as_raw_fd() as khronos_egl::Attrib,
+            info.fd.as_raw_fd().cast_unsigned() as khronos_egl::Attrib,
             EGL_DMA_BUF_PLANE0_OFFSET_EXT,
             info.offset as khronos_egl::Attrib,
             EGL_DMA_BUF_PLANE0_PITCH_EXT,
@@ -1497,6 +1527,10 @@ impl EglCudaBridge {
     ///
     /// # Safety
     /// Requires active EGL context on this thread. `egl_image` must be valid.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The GL state transitions and cleanup must stay ordered"
+    )]
     unsafe fn egl_image_to_gl_texture(
         &self,
         egl_image: khronos_egl::Image,
@@ -1517,27 +1551,27 @@ impl EglCudaBridge {
 
         let mut temp_tex = 0;
         unsafe {
-            gl::GenTextures(1, &mut temp_tex);
+            gl::GenTextures(1, &raw mut temp_tex);
             gl::BindTexture(GL_TEXTURE_EXTERNAL_OES, temp_tex);
             gl::TexParameteri(
                 GL_TEXTURE_EXTERNAL_OES,
                 gl::TEXTURE_WRAP_S,
-                gl::CLAMP_TO_EDGE as i32,
+                gl::CLAMP_TO_EDGE.cast_signed(),
             );
             gl::TexParameteri(
                 GL_TEXTURE_EXTERNAL_OES,
                 gl::TEXTURE_WRAP_T,
-                gl::CLAMP_TO_EDGE as i32,
+                gl::CLAMP_TO_EDGE.cast_signed(),
             );
             gl::TexParameteri(
                 GL_TEXTURE_EXTERNAL_OES,
                 gl::TEXTURE_MIN_FILTER,
-                gl::LINEAR as i32,
+                gl::LINEAR.cast_signed(),
             );
             gl::TexParameteri(
                 GL_TEXTURE_EXTERNAL_OES,
                 gl::TEXTURE_MAG_FILTER,
-                gl::LINEAR as i32,
+                gl::LINEAR.cast_signed(),
             );
 
             while gl::GetError() != gl::NO_ERROR {}
@@ -1547,7 +1581,7 @@ impl EglCudaBridge {
 
         let gl_err = unsafe { gl::GetError() };
         if gl_err != gl::NO_ERROR {
-            unsafe { gl::DeleteTextures(1, &temp_tex) };
+            unsafe { gl::DeleteTextures(1, &raw const temp_tex) };
             return Err(EncodeError::EncodeFrameError {
                 frame: 0,
                 reason: format!(
@@ -1558,7 +1592,7 @@ impl EglCudaBridge {
 
         let mut fbo = 0;
         unsafe {
-            gl::GenFramebuffers(1, &mut fbo);
+            gl::GenFramebuffers(1, &raw mut fbo);
             gl::BindFramebuffer(gl::FRAMEBUFFER, fbo);
             gl::FramebufferTexture2D(
                 gl::FRAMEBUFFER,
@@ -1573,8 +1607,8 @@ impl EglCudaBridge {
         if status != gl::FRAMEBUFFER_COMPLETE {
             unsafe {
                 gl::BindFramebuffer(gl::FRAMEBUFFER, 0);
-                gl::DeleteFramebuffers(1, &fbo);
-                gl::DeleteTextures(1, &temp_tex);
+                gl::DeleteFramebuffers(1, &raw const fbo);
+                gl::DeleteTextures(1, &raw const temp_tex);
             }
             return Err(EncodeError::EncodeFrameError {
                 frame: 0,
@@ -1583,7 +1617,8 @@ impl EglCudaBridge {
         }
 
         unsafe {
-            gl::Viewport(0, 0, self.width as i32, self.height as i32);
+            // Both dimensions were checked against GLsizei in new_color.
+            gl::Viewport(0, 0, self.width.cast_signed(), self.height.cast_signed());
             gl::UseProgram(self.shader_program);
 
             gl::ActiveTexture(gl::TEXTURE0);
@@ -1605,8 +1640,8 @@ impl EglCudaBridge {
         unsafe {
             gl::BindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
             gl::BindFramebuffer(gl::FRAMEBUFFER, 0);
-            gl::DeleteFramebuffers(1, &fbo);
-            gl::DeleteTextures(1, &temp_tex);
+            gl::DeleteFramebuffers(1, &raw const fbo);
+            gl::DeleteTextures(1, &raw const temp_tex);
         }
 
         if gl_err != gl::NO_ERROR {
@@ -1629,7 +1664,7 @@ impl EglCudaBridge {
         unsafe { gl::Finish() };
 
         let mut resource = self.cuda_resource;
-        let res = unsafe { cu::cuGraphicsMapResources(1, &mut resource, ptr::null_mut()) };
+        let res = unsafe { cu::cuGraphicsMapResources(1, &raw mut resource, ptr::null_mut()) };
         if res != cu::CUresult::CUDA_SUCCESS {
             return Err(EncodeError::EncodeFrameError {
                 frame: 0,
@@ -1639,9 +1674,9 @@ impl EglCudaBridge {
 
         let mut cuda_array: cu::CUarray = ptr::null_mut();
         let res =
-            unsafe { cu::cuGraphicsSubResourceGetMappedArray(&mut cuda_array, resource, 0, 0) };
+            unsafe { cu::cuGraphicsSubResourceGetMappedArray(&raw mut cuda_array, resource, 0, 0) };
         if res != cu::CUresult::CUDA_SUCCESS {
-            unsafe { cu::cuGraphicsUnmapResources(1, &mut resource, ptr::null_mut()) };
+            unsafe { cu::cuGraphicsUnmapResources(1, &raw mut resource, ptr::null_mut()) };
             return Err(EncodeError::EncodeFrameError {
                 frame: 0,
                 reason: format!("cuGraphicsSubResourceGetMappedArray failed: {res:?}"),
@@ -1673,10 +1708,10 @@ impl EglCudaBridge {
             Height: self.height as usize,
         };
 
-        let res = unsafe { cu::cuMemcpy2D_v2(&copy_desc) };
+        let res = unsafe { cu::cuMemcpy2D_v2(&raw const copy_desc) };
 
         let mut resource = self.cuda_resource;
-        unsafe { cu::cuGraphicsUnmapResources(1, &mut resource, ptr::null_mut()) };
+        unsafe { cu::cuGraphicsUnmapResources(1, &raw mut resource, ptr::null_mut()) };
 
         if res != cu::CUresult::CUDA_SUCCESS {
             return Err(EncodeError::EncodeFrameError {
@@ -1704,7 +1739,7 @@ impl Drop for EglCudaBridge {
         }
         if self.texture_id != 0 {
             unsafe {
-                gl::DeleteTextures(1, &self.texture_id);
+                gl::DeleteTextures(1, &raw const self.texture_id);
             }
         }
         if self.shader_program != 0 {
@@ -1714,12 +1749,12 @@ impl Drop for EglCudaBridge {
         }
         if self.quad_vao != 0 {
             unsafe {
-                gl::DeleteVertexArrays(1, &self.quad_vao);
+                gl::DeleteVertexArrays(1, &raw const self.quad_vao);
             }
         }
         if self.quad_vbo != 0 {
             unsafe {
-                gl::DeleteBuffers(1, &self.quad_vbo);
+                gl::DeleteBuffers(1, &raw const self.quad_vbo);
             }
         }
         let _ = self.egl.make_current(self.display, None, None, None);

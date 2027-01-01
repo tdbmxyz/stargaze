@@ -287,7 +287,7 @@ mod tests {
         let stride = width * 4 + 16; // padded rows
         let mut src = vec![0u8; stride * height];
         for row in src.chunks_exact_mut(stride) {
-            for px in row[..width * 4].chunks_exact_mut(4) {
+            for px in row[..width * 4].as_chunks_mut::<4>().0 {
                 px.copy_from_slice(&[255, 255, 255, 255]);
             }
         }
@@ -321,7 +321,7 @@ mod tests {
         let width = 16;
         let height = 64;
         let mut src = vec![0u8; width * 4 * height];
-        for (i, px) in src.chunks_exact_mut(4).enumerate() {
+        for (i, px) in src.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let v = u8::try_from((i * 7) % 256).unwrap();
             px.copy_from_slice(&[v, v, v, 255]);
         }

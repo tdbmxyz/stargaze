@@ -4,6 +4,7 @@
 
 pub mod decode;
 pub mod gamepad;
+mod joycon2;
 pub mod render;
 pub mod session;
 pub mod transport;

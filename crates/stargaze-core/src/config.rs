@@ -303,6 +303,10 @@ impl HostEntry {
 /// Configuration for the stargaze client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "These independent toggles are part of the persisted TOML schema"
+)]
 pub struct ClientConfig {
     /// Address of the server to connect to.
     pub server_address: String,
@@ -321,6 +325,17 @@ pub struct ClientConfig {
     /// the sysfs permission setup from the flake's
     /// `nixosModules.usb-client`.
     pub usb_forward: bool,
+    /// Valve devices left on the client for SDL fallback, keyed by serial
+    /// (or physical USB port if the device has no serial).
+    pub usb_local: Vec<String>,
+    /// Discover a pair of BLE Joy-Con 2 controllers during sessions.
+    pub joycon2_ble: bool,
+    /// Use sideways individual Joy-Cons instead of a combined pad.
+    pub split_joycons: bool,
+    /// Optional Bluetooth address filter for the left Joy-Con 2.
+    pub joycon2_left: String,
+    /// Optional Bluetooth address filter for the right Joy-Con 2.
+    pub joycon2_right: String,
     /// Mic forwarding configuration.
     pub mic_forward: MicForwardConfig,
     /// Also tunnel the Steam Deck's BUILT-IN controller (28de:1205)
@@ -354,6 +369,11 @@ impl Default for ClientConfig {
             fullscreen: true,
             gamepad_passthrough: true,
             usb_forward: true,
+            usb_local: Vec::new(),
+            joycon2_ble: false,
+            split_joycons: false,
+            joycon2_left: String::new(),
+            joycon2_right: String::new(),
             mic_forward: MicForwardConfig::default(),
             forward_builtin_controller: false,
             resolution: Resolution::default(),
@@ -651,9 +671,9 @@ mod tests {
 
     #[test]
     fn test_server_config_partial_toml_uses_defaults() {
-        let toml_str = r#"
+        let toml_str = r"
             port = 3000
-        "#;
+        ";
         let config: ServerConfig = toml::from_str(toml_str).unwrap();
         assert_eq!(config.bind_address, "0.0.0.0");
         assert_eq!(config.port, 3000);
@@ -788,9 +808,9 @@ mod tests {
 
     #[test]
     fn test_server_config_cursor_default_when_absent() {
-        let toml_str = r#"
+        let toml_str = r"
             port = 3000
-        "#;
+        ";
         let config: ServerConfig = toml::from_str(toml_str).unwrap();
         assert!(config.cursor.show_cursor);
     }
@@ -847,7 +867,7 @@ mod tests {
         assert_eq!(config.resolution, Resolution::default());
         assert_eq!(config.framerate, 60);
         assert_eq!(config.codec, Codec::H265);
-        assert!(config.hosts.is_empty());
+        assert_eq!(config.hosts, Vec::<HostEntry>::new());
     }
 
     #[test]
@@ -883,7 +903,10 @@ mod tests {
 
     #[test]
     fn effective_hosts_empty_config() {
-        assert!(effective_hosts(&ClientConfig::default()).is_empty());
+        assert_eq!(
+            effective_hosts(&ClientConfig::default()),
+            Vec::<HostEntry>::new()
+        );
     }
 
     #[test]

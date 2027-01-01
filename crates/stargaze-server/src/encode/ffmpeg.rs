@@ -1095,7 +1095,6 @@ fn upload_via_sws(
             frame: pts,
             reason: format!("capture→NV12 scaling failed: {e}"),
         })
-        .map(|_| ())
 }
 
 /// Full-range sRGB → limited-range 709 matrix, with no transfer conversion.
@@ -2309,7 +2308,7 @@ mod tests {
         let mut count = 0u32;
         let mut got_keyframe = false;
         while let Ok(pkt) = packets_rx.try_recv() {
-            assert!(!pkt.data.is_empty());
+            assert_ne!(pkt.data, [] as [u8; 0]);
             got_keyframe |= pkt.is_keyframe;
             count += 1;
         }

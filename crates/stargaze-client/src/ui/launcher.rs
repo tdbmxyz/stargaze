@@ -17,6 +17,7 @@ use stargaze_core::status::ServerStatus;
 use tracing::{info, warn};
 
 use super::InputMapper;
+use super::controllers::{ControllerPage, InputTest};
 use super::font::TextRenderer;
 use super::status::{HostStatus, HostStatuses};
 use super::widgets::{self, FocusList, NavEvent, Ui, palette};
@@ -29,7 +30,7 @@ const HOST_LIST_EXTRA: usize = 3; // Add host, Settings, Quit
 const EDIT_FIELDS: usize = 9; // name, address, port, resolution, fps, bitrate, codec, save, cancel
 
 /// Rows on the settings screen.
-const SETTINGS_ROWS: usize = 6; // 5 toggles + back
+const SETTINGS_ROWS: usize = 7; // 5 toggles, controllers, back
 
 /// Row geometry shared by all screens.
 const ROW_TOP: i32 = 150;
@@ -54,7 +55,9 @@ pub enum LauncherOutcome {
 /// The launcher screen being shown.
 enum Screen {
     /// Main screen: saved hosts + add/settings/quit rows.
-    HostList { focus: FocusList },
+    HostList {
+        focus: FocusList,
+    },
     /// Add or edit a host.
     HostEdit {
         /// `None` = adding a new host.
@@ -62,7 +65,7 @@ enum Screen {
         draft: HostEntry,
         /// Port edited as text (digits only).
         port_text: String,
-        /// Resolution edited as free-form text ("WIDTHxHEIGHT").
+        /// Resolution edited as free-form text ("`WIDTHxHEIGHT`").
         resolution_text: String,
         /// Framerate edited as free-form text (digits only).
         fps_text: String,
@@ -73,7 +76,10 @@ enum Screen {
         editing: bool,
     },
     /// Global toggles.
-    Settings { focus: FocusList },
+    Settings {
+        focus: FocusList,
+    },
+    Controllers(ControllerPage),
 }
 
 /// Side effects the SDL loop executes for the model.
@@ -127,6 +133,7 @@ impl Model {
             Screen::HostList { .. } => self.cfg.hosts.len() + HOST_LIST_EXTRA,
             Screen::HostEdit { .. } => EDIT_FIELDS,
             Screen::Settings { .. } => SETTINGS_ROWS,
+            Screen::Controllers(page) => page.focus.count,
         };
         widgets::layout_rows(count, ROW_TOP, ROW_HEIGHT, ROW_GAP, ROW_MARGIN)
     }
@@ -141,6 +148,27 @@ impl Model {
             Screen::HostList { .. } => self.update_host_list(event),
             Screen::HostEdit { .. } => self.update_host_edit(event),
             Screen::Settings { .. } => self.update_settings(event),
+            Screen::Controllers(page) => {
+                let rects = widgets::layout_rows(
+                    page.focus.count,
+                    ROW_TOP,
+                    ROW_HEIGHT,
+                    ROW_GAP,
+                    ROW_MARGIN,
+                );
+                if page.update(event, &rects, &mut self.cfg) {
+                    return Effect::Save;
+                }
+                if page.close {
+                    self.screen = Screen::Settings {
+                        focus: FocusList {
+                            count: SETTINGS_ROWS,
+                            focus: 5,
+                        },
+                    };
+                }
+                Effect::None
+            }
         }
     }
 
@@ -206,7 +234,21 @@ impl Model {
         Effect::None
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep navigation and validation for the host form together"
+    )]
     fn update_host_edit(&mut self, event: &NavEvent) -> Effect {
+        const FIELD_NAME: usize = 0;
+        const FIELD_ADDRESS: usize = 1;
+        const FIELD_PORT: usize = 2;
+        const FIELD_RESOLUTION: usize = 3;
+        const FIELD_FPS: usize = 4;
+        const FIELD_BITRATE: usize = 5;
+        const FIELD_CODEC: usize = 6;
+        const FIELD_SAVE: usize = 7;
+        const FIELD_CANCEL: usize = 8;
+
         let rects = self.screen_rects();
         let hosts = self.cfg.hosts.len();
         let Screen::HostEdit {
@@ -222,16 +264,6 @@ impl Model {
         else {
             unreachable!()
         };
-        const FIELD_NAME: usize = 0;
-        const FIELD_ADDRESS: usize = 1;
-        const FIELD_PORT: usize = 2;
-        const FIELD_RESOLUTION: usize = 3;
-        const FIELD_FPS: usize = 4;
-        const FIELD_BITRATE: usize = 5;
-        const FIELD_CODEC: usize = 6;
-        const FIELD_SAVE: usize = 7;
-        const FIELD_CANCEL: usize = 8;
-
         if *editing {
             // A text field owns the input until Activate/Back.
             match event {
@@ -425,8 +457,11 @@ impl Model {
                     return Effect::Save;
                 }
                 if matches!(event, NavEvent::Activate) {
-                    // The Back row.
-                    self.show_host_list(0);
+                    if focus.focus == 5 {
+                        self.screen = Screen::Controllers(ControllerPage::default());
+                    } else {
+                        self.show_host_list(0);
+                    }
                 }
             }
             NavEvent::Back => self.show_host_list(0),
@@ -469,7 +504,14 @@ fn cycle_codec(codec: &mut Codec, forward: bool) {
 
 // --- Drawing ---
 
-fn draw(model: &Model, statuses: &HostStatuses, connecting: Option<&str>, ui: &mut Ui) {
+fn draw(
+    model: &Model,
+    statuses: &HostStatuses,
+    connecting: Option<&str>,
+    pads: &[sdl2::controller::GameController],
+    test: &InputTest,
+    ui: &mut Ui,
+) {
     ui.canvas.set_draw_color(palette::BACKGROUND);
     ui.canvas.clear();
 
@@ -496,6 +538,7 @@ fn draw(model: &Model, statuses: &HostStatuses, connecting: Option<&str>, ui: &m
             draw_host_edit(*index, draft, &texts, focus, *editing, ui);
         }
         Screen::Settings { focus } => draw_settings(model, focus, ui),
+        Screen::Controllers(page) => page.draw(&model.cfg, &model.screen_rects(), pads, test, ui),
     }
 
     if let Some(host) = connecting {
@@ -545,13 +588,7 @@ fn draw_host_list(model: &Model, statuses: &HostStatuses, focus: &FocusList, ui:
             "{}:{}   {} @ {}fps {}",
             host.address, host.port, host.resolution, host.framerate, host.codec
         );
-        ui.text_right(
-            &details,
-            rect.x() + rect.width() as i32 - 16,
-            y,
-            18,
-            palette::TEXT_DIM,
-        );
+        ui.text_right(&details, rect.right() - 16, y, 18, palette::TEXT_DIM);
     }
     ui.button(rects[hosts.len()], "Add host…", focus.focus == hosts.len());
     ui.button(
@@ -657,7 +694,8 @@ fn draw_settings(model: &Model, focus: &FocusList, ui: &mut Ui) {
         cfg.forward_builtin_controller,
         f == 4,
     );
-    ui.button(rects[5], "Back", f == 5);
+    ui.button(rects[5], "Controllers", f == 5);
+    ui.button(rects[6], "Back", f == 6);
     ui.hint_bar("A/Enter toggle   B/Esc back");
 }
 
@@ -688,6 +726,10 @@ fn session_config(cfg: &ClientConfig, host: &HostEntry) -> ClientConfig {
 /// Returns an error if SDL setup fails; user-facing problems
 /// (connection failures, bad input) stay inside the launcher as
 /// banners.
+#[expect(
+    clippy::too_many_lines,
+    reason = "SDL event handling and launcher effects share the main-thread window lifetime"
+)]
 pub fn run_launcher(
     sdl: &sdl2::Sdl,
     rt: &tokio::runtime::Handle,
@@ -695,6 +737,17 @@ pub fn run_launcher(
     config_path: &Path,
     last_error: Option<String>,
 ) -> anyhow::Result<LauncherOutcome> {
+    // In-flight connection attempt: result receiver, abort handle, the
+    // session config snapshot it was started with, and a display name.
+    struct Connecting {
+        rx: std::sync::mpsc::Receiver<
+            Result<ConnectedSession, stargaze_core::transport::TransportError>,
+        >,
+        task: tokio::task::JoinHandle<()>,
+        session_cfg: ClientConfig,
+        host_name: String,
+    }
+
     let video = sdl.video().map_err(|e| anyhow!("SDL video: {e}"))?;
     // The driver matters for diagnosing "runs but nothing on screen":
     // gamescope only displays XWayland clients, so "wayland" here in
@@ -729,6 +782,7 @@ pub fn run_launcher(
     video.text_input().stop();
 
     let mut model = Model::new(cfg.clone(), last_error);
+    let mut monitor = InputTest::default();
     // Owns and cancels all probe tasks on every launcher exit path.
     let mut statuses = HostStatuses::default();
     let mut mapper = InputMapper::new();
@@ -747,16 +801,6 @@ pub fn run_launcher(
                 pads.push(pad);
             }
         }
-    }
-    // In-flight connection attempt: result receiver, abort handle, the
-    // session config snapshot it was started with, and a display name.
-    struct Connecting {
-        rx: std::sync::mpsc::Receiver<
-            Result<ConnectedSession, stargaze_core::transport::TransportError>,
-        >,
-        task: tokio::task::JoinHandle<()>,
-        session_cfg: ClientConfig,
-        host_name: String,
     }
     let mut connecting: Option<Connecting> = None;
 
@@ -909,7 +953,21 @@ pub fn run_launcher(
             text: &mut text,
             view,
         };
-        draw(&model, &statuses, connecting_label.as_deref(), &mut ui);
+        let testing = if let Screen::Controllers(page) = &mut model.screen {
+            page.refresh();
+            page.testing
+        } else {
+            false
+        };
+        monitor.tick(testing, &model.cfg, rt);
+        draw(
+            &model,
+            &statuses,
+            connecting_label.as_deref(),
+            &pads,
+            &monitor,
+            &mut ui,
+        );
 
         // present_vsync paces us; the sleep only matters on drivers
         // that ignore vsync for occluded windows.
@@ -1042,6 +1100,29 @@ mod tests {
         assert_eq!(model.update(&NavEvent::Activate), Effect::Save);
         assert_eq!(model.cfg.hosts[1].codec, Codec::Av1);
         assert_eq!(model.cfg.hosts.len(), 2);
+    }
+
+    #[test]
+    fn controller_settings_and_test_are_pad_navigable() {
+        let mut model = model_with_hosts(0);
+        model.update(&NavEvent::Down);
+        model.update(&NavEvent::Activate);
+        for _ in 0..5 {
+            model.update(&NavEvent::Down);
+        }
+        model.update(&NavEvent::Activate);
+        assert_eq!(model.update(&NavEvent::Activate), Effect::Save);
+        assert!(model.cfg.joycon2_ble);
+        model.update(&NavEvent::Down);
+        assert_eq!(model.update(&NavEvent::Right), Effect::Save);
+        assert!(model.cfg.split_joycons);
+        model.update(&NavEvent::Down);
+        model.update(&NavEvent::Activate);
+        assert!(matches!(&model.screen, Screen::Controllers(page) if page.testing));
+        assert_eq!(model.update(&NavEvent::Activate), Effect::None);
+        model.update(&NavEvent::Back);
+        model.update(&NavEvent::Back);
+        assert!(matches!(model.screen, Screen::Settings { .. }));
     }
 
     #[test]

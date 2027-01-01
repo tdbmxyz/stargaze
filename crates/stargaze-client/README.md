@@ -19,6 +19,7 @@ SDL2 events ─────► control stream ───────────�
 | `transport` | QUIC connection (self-signed certs accepted — LAN trust model), session handshake, `FrameAssembler`, receive loop, input/IDR sending on the control stream |
 | `decode` | Dedicated decode threads. Video: FFmpeg HEVC with VAAPI hardware acceleration when available (probed via `avcodec_get_hw_config`, selected with a custom `get_format` callback), multi-threaded software decode otherwise. Audio: Opus → PCM. |
 | `render` | SDL2 window/canvas/texture on the main thread; doubles as the input event pump and audio queue feeder |
+| `gamepad`, `joycon2`, `usb` | [Couch co-op](../../docs/couch-coop.md) with shared pad slots, optional Joy-Con 2 BLE input and native USB forwarding. |
 
 ## Latency and loss-recovery design
 

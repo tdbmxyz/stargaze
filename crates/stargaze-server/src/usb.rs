@@ -12,8 +12,10 @@
 //! root-only) — see `docs/steam-controller-usbip.md` and the flake's
 //! `nixosModules.usb-server`.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::os::fd::AsRawFd;
+use std::sync::Mutex;
 
 use stargaze_core::transport::{USB_STREAM_MAGIC, UsbTunnelHeader, deserialize_usb_tunnel_header};
 use tracing::{debug, info, warn};
@@ -29,7 +31,11 @@ const VDEV_ST_NULL: u32 = 4;
 pub(crate) async fn serve_usb_tunnels(connection: &quinn::Connection) {
     let mut tunnels = tokio::task::JoinSet::new();
     loop {
-        match connection.accept_bi().await {
+        let stream = tokio::select! {
+            result = connection.accept_bi() => result,
+            Some(_) = tunnels.join_next() => continue,
+        };
+        match stream {
             Ok((send, recv)) => {
                 tunnels.spawn(handle_tunnel(send, recv));
             }
@@ -86,23 +92,41 @@ fn sysfs_write(path: &str, data: &str) -> std::io::Result<()> {
     file.write_all(data.as_bytes())
 }
 
+// Keep reservations until detach completes. The kernel may report a
+// socket as free before its old pump has dropped its guard.
+static RESERVED: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
+
+fn reserve(ports: &mut BTreeSet<u32>, status: &str, speed: u32) -> Option<u32> {
+    let port = free_port(status, speed, ports)?;
+    ports.insert(port);
+    Some(port)
+}
+
+struct Reservation(u32);
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        RESERVED.lock().expect("port lock poisoned").remove(&self.0);
+    }
+}
+
 /// Detaches the vhci port when the tunnel ends for any reason.
 struct PortGuard {
-    port: u32,
+    port: Reservation,
     name: String,
 }
 
 impl Drop for PortGuard {
     fn drop(&mut self) {
-        let _ = sysfs_write(&format!("{VHCI}/detach"), &self.port.to_string());
-        info!(port = self.port, name = %self.name, "USB device detached");
+        let _ = sysfs_write(&format!("{VHCI}/detach"), &self.port.0.to_string());
+        info!(port = self.port.0, name = %self.name, "USB device detached");
     }
 }
 
 /// Finds a free vhci port for the given device speed by parsing the
 /// controller's `status` attribute. Super-speed devices need an `ss`
 /// port, everything else an `hs` port.
-fn free_port(status: &str, speed: u32) -> Option<u32> {
+fn free_port(status: &str, speed: u32, reserved: &BTreeSet<u32>) -> Option<u32> {
     let hub = if speed >= 5 { "ss" } else { "hs" };
     for line in status.lines().skip(1) {
         let mut fields = line.split_whitespace();
@@ -113,8 +137,11 @@ fn free_port(status: &str, speed: u32) -> Option<u32> {
         if line_hub != hub {
             continue;
         }
-        if sta.parse::<u32>().ok() == Some(VDEV_ST_NULL) {
-            return port.parse::<u32>().ok();
+        if sta.parse::<u32>().ok() == Some(VDEV_ST_NULL)
+            && let Ok(port) = port.parse()
+            && !reserved.contains(&port)
+        {
+            return Some(port);
         }
     }
     None
@@ -127,9 +154,50 @@ async fn attach_and_pump(
     recv: quinn::RecvStream,
     header: UsbTunnelHeader,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let status = std::fs::read_to_string(format!("{VHCI}/status"))?;
-    let port = free_port(&status, header.speed).ok_or("no free vhci port")?;
+    let (vendor, product) = (header.vendor, header.product);
+    let (guard, local) = tokio::task::spawn_blocking(move || attach_device(&header)).await??;
+    let port = guard.port.0;
+    info!(
+        port,
+        name = %guard.name,
+        vendor = format_args!("{vendor:04x}"),
+        product = format_args!("{product:04x}"),
+        "USB device attached from the client (genuine USB device on this host)"
+    );
 
+    let mut quic = tokio::io::join(recv, send);
+    let copied = match local {
+        LocalEnd::Unix(ours) => {
+            ours.set_nonblocking(true)?;
+            let mut ours = tokio::net::UnixStream::from_std(ours)?;
+            tokio::io::copy_bidirectional(&mut ours, &mut quic).await
+        }
+        LocalEnd::Tcp(ours) => {
+            ours.set_nonblocking(true)?;
+            let mut ours = tokio::net::TcpStream::from_std(ours)?;
+            tokio::io::copy_bidirectional(&mut ours, &mut quic).await
+        }
+    };
+    match copied {
+        Ok((to_client, from_client)) => {
+            debug!(port, to_client, from_client, "USB tunnel closed");
+        }
+        Err(e) => debug!(port, "USB tunnel ended: {e}"),
+    }
+    drop(guard);
+    Ok(())
+}
+
+fn attach_device(header: &UsbTunnelHeader) -> std::io::Result<(PortGuard, LocalEnd)> {
+    let reservation = {
+        let mut ports = RESERVED.lock().expect("port lock poisoned");
+        let status = std::fs::read_to_string(format!("{VHCI}/status"))?;
+        Reservation(
+            reserve(&mut ports, &status, header.speed)
+                .ok_or_else(|| std::io::Error::other("no free vhci port"))?,
+        )
+    };
+    let port = reservation.0;
     // Hand the kernel one end of a local SOCK_STREAM pair; unix pair
     // first, loopback TCP as fallback for stricter kernels.
     let attach = format!("{VHCI}/attach");
@@ -165,39 +233,11 @@ async fn attach_and_pump(
         }
     };
     let guard = PortGuard {
-        port,
+        port: reservation,
         name: header.name.clone(),
     };
 
-    info!(
-        port,
-        name = %header.name,
-        vendor = format_args!("{:04x}", header.vendor),
-        product = format_args!("{:04x}", header.product),
-        "USB device attached from the client (genuine USB device on this host)"
-    );
-
-    let mut quic = tokio::io::join(recv, send);
-    let copied = match local {
-        LocalEnd::Unix(ours) => {
-            ours.set_nonblocking(true)?;
-            let mut ours = tokio::net::UnixStream::from_std(ours)?;
-            tokio::io::copy_bidirectional(&mut ours, &mut quic).await
-        }
-        LocalEnd::Tcp(ours) => {
-            ours.set_nonblocking(true)?;
-            let mut ours = tokio::net::TcpStream::from_std(ours)?;
-            tokio::io::copy_bidirectional(&mut ours, &mut quic).await
-        }
-    };
-    match copied {
-        Ok((to_client, from_client)) => {
-            debug!(port, to_client, from_client, "USB tunnel closed");
-        }
-        Err(e) => debug!(port, "USB tunnel ended: {e}"),
-    }
-    drop(guard);
-    Ok(())
+    Ok((guard, local))
 }
 
 /// One end of the local socket pair whose other end the kernel owns.
@@ -220,17 +260,29 @@ ss  0003 004 000 00000000 000000 0-0
 ";
 
     #[test]
+    fn simultaneous_receivers_cannot_claim_the_same_port() {
+        let status = STATUS.replace("hs  0001 006", "hs  0001 004");
+        let mut ports = BTreeSet::new();
+        assert_eq!(reserve(&mut ports, &status, 2), Some(0));
+        assert_eq!(reserve(&mut ports, &status, 2), Some(1));
+        assert_eq!(reserve(&mut ports, &status, 2), None);
+        ports.remove(&0);
+        assert_eq!(reserve(&mut ports, &status, 2), Some(0));
+        assert!(ports.contains(&1));
+    }
+
+    #[test]
     fn free_port_picks_hub_by_speed() {
         // Full speed (2) → first free hs port.
-        assert_eq!(free_port(STATUS, 2), Some(0));
+        assert_eq!(free_port(STATUS, 2, &BTreeSet::new()), Some(0));
         // Super speed (5) → first free ss port.
-        assert_eq!(free_port(STATUS, 5), Some(2));
+        assert_eq!(free_port(STATUS, 5, &BTreeSet::new()), Some(2));
     }
 
     #[test]
     fn free_port_skips_occupied_ports() {
         // Both hs ports in use → no port for a high-speed device.
         let status = STATUS.replace("hs  0000 004", "hs  0000 006");
-        assert_eq!(free_port(&status, 3), None);
+        assert_eq!(free_port(&status, 3, &BTreeSet::new()), None);
     }
 }

@@ -459,6 +459,10 @@ async fn send_idr_request(control_send: &mut quinn::SendStream) -> Result<(), Tr
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Keep frame ordering, loss recovery and backpressure in one receive loop"
+)]
 pub(crate) async fn receive_loop(
     connection: quinn::Connection,
     mut control_send: quinn::SendStream,
@@ -575,10 +579,10 @@ pub(crate) async fn receive_loop(
                                         pts = f.pts,
                                         "Dropping video frame (decoder backpressure)"
                                     );
-                                    if !need_idr {
-                                        need_idr = assembler.request_idr_now();
-                                    } else {
+                                    if need_idr {
                                         assembler.note_disruption();
+                                    } else {
+                                        need_idr = assembler.request_idr_now();
                                     }
                                     Ok(())
                                 }
@@ -800,7 +804,7 @@ mod tests {
     fn max_pending_triggers_idr() {
         let mut assembler = FrameAssembler::new();
 
-        for i in 0..=MAX_PENDING_FRAMES as u32 {
+        for i in 0..=u32::try_from(MAX_PENDING_FRAMES).unwrap() {
             let h = video_header(i, 0, 2, u64::from(i), false);
             let (_, _need_idr) = assembler.process_datagram(&h, vec![0]);
         }
@@ -940,7 +944,8 @@ mod tests {
 
     /// Backdates the last IDR request by `ms` milliseconds.
     fn backdate_last_request(assembler: &mut FrameAssembler, ms: u64) {
-        assembler.last_idr_request = Some(Instant::now() - std::time::Duration::from_millis(ms));
+        assembler.last_idr_request =
+            Instant::now().checked_sub(std::time::Duration::from_millis(ms));
     }
 
     fn video_pending_count(assembler: &FrameAssembler) -> usize {
@@ -1043,7 +1048,7 @@ mod tests {
         assembler.last_idr_request = Some(Instant::now());
 
         // Fill past max_pending with incomplete frames (1 of 2 fragments).
-        for i in 0..=MAX_PENDING_FRAMES as u32 {
+        for i in 0..=u32::try_from(MAX_PENDING_FRAMES).unwrap() {
             let h = video_header(i, 0, 2, u64::from(i), false);
             let (_, need_idr) = assembler.process_datagram(&h, vec![0]);
             assert!(!need_idr, "request suppressed inside the rate window");
@@ -1056,7 +1061,7 @@ mod tests {
         // Window expires: the request fires and video tracking resets
         // past the freshest wiped frame.
         backdate_last_request(&mut assembler, IDR_RATE_LIMIT_MS * 2);
-        let newest = MAX_PENDING_FRAMES as u32 + 1;
+        let newest = u32::try_from(MAX_PENDING_FRAMES).unwrap() + 1;
         let (_, need_idr) =
             assembler.process_datagram(&video_header(newest, 0, 2, 99, false), vec![0]);
         assert!(need_idr);
@@ -1101,7 +1106,7 @@ mod tests {
         let mut assembler = FrameAssembler::new();
 
         // Fill up many incomplete audio frames — should NOT trigger IDR.
-        for i in 0..=MAX_PENDING_FRAMES as u32 + 5 {
+        for i in 0..=u32::try_from(MAX_PENDING_FRAMES).unwrap() + 5 {
             let h = make_header(STREAM_TYPE_AUDIO, i, 0, 2, u64::from(i), false);
             let (_, need_idr) = assembler.process_datagram(&h, vec![0]);
             assert!(!need_idr, "Audio frames should never trigger IDR");
