@@ -38,7 +38,9 @@ grip and simultaneous Steam receivers still need hardware verification.
      and hold each half's SYNC button until its LEDs cycle. Keep both
      advertising during discovery. Try left first, then right. Discovery
      uses advertisements and direct GATT notifications without bonding.
-     The test shows the last mapped event. Move each stick separately and
+     Once each half sends input, the helper requests one steady LED on
+     that half. This indicates a connection regardless of player order on
+     Zeus. The test shows the last mapped event. Move each stick separately and
      check that both use the same pad number. B on an SDL pad, Escape or a
      click exits the test and releases the BLE links. Start the session and
      advertise again if needed. The BLE reader runs only in the test and

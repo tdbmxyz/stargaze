@@ -29,6 +29,11 @@ LE_PUBLIC = 1
 COMMON_NOTIFICATION = bytes.fromhex("1b0a00")
 
 
+def control(command, subcommand, payload):
+    """ATT write command to the Joy-Con 2 control characteristic."""
+    return bytes([0x52, 0x14, 0, command, 0x91, 1, subcommand, 0, len(payload), 0, 0]) + payload
+
+
 async def reports(sock, address):
     loop = asyncio.get_running_loop()
     sock.setblocking(False)
@@ -53,10 +58,16 @@ async def reports(sock, address):
     if await receive() != b"\x13":
         raise ConnectionError("expected ATT write response")
     for op in (2, 4):
-        await loop.sock_sendall(sock, bytes([0x52, 0x14, 0, 12, 145, 1, op, 0, 4, 0, 0, 3, 0, 0, 0]))
+        await loop.sock_sendall(sock, control(0x0C, op, bytes([3, 0, 0, 0])))
+    # Replace the SYNC chase with one steady light on each connected half.
+    # This indicates a live link, independent of player order on the host.
+    first = True
     while True:
         packet = await receive()
         if len(packet) == 66 and packet.startswith(COMMON_NOTIFICATION):
+            if first:
+                await loop.sock_sendall(sock, control(0x09, 0x07, bytes([1]) + bytes(7)))
+                first = False
             yield packet[3:]
 
 

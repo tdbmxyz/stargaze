@@ -48,18 +48,20 @@ class WirelessTests(unittest.IsolatedAsyncioTestCase):
         packets = [
             bytes.fromhex("030002"), b"\x13",
             bytes.fromhex("1b0e00") + report,  # Separate native side report.
-            bytes.fromhex("1b0a00") + report, b"",
+            bytes.fromhex("1b0a00") + report, bytes.fromhex("1b0a00") + report, b"",
         ]
         with (patch.object(loop, "sock_connect") as connect,
               patch.object(loop, "sock_sendall") as send,
               patch.object(loop, "sock_recv", side_effect=packets)):
             stream = joycon2.reports(sock, "AA")
             self.assertEqual(await anext(stream), report)
+            self.assertEqual(await anext(stream), report)
             connect.assert_awaited_once_with(sock, ("AA", 0, 4, 1))
             self.assertEqual([call.args[1].hex() for call in send.await_args_list], [
                 "02f700", "120b000100",
                 "5214000c9101020004000003000000",
                 "5214000c9101040004000003000000",
+                "52140009910107000800000100000000000000",
             ])
             with self.assertRaises(ConnectionError):
                 await anext(stream)
