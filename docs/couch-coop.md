@@ -7,10 +7,10 @@ pad. Start Steam and the game on Zeus. If Steam on Athena creates a second
 virtual pad or translates buttons to desktop input, exit local Steam before
 streaming. Set player order in the game or Steam on Zeus.
 
-**Wireless Joy-Con 2 support is experimental.** The protocol mapping, slot
-ownership, launcher navigation and simulated BLE lifecycle have automated
-coverage. Neither the grip nor the wireless pair nor both receivers together
-have been tested on Athena and Zeus in this change.
+**Wireless Joy-Con 2 support is experimental.** On Athena (Linux 6.18.71,
+BlueZ 5.87, MediaTek MT7922) both halves sent simultaneous stick reports
+and the launcher opened one combined pad. Gameplay on Zeus, the charging
+grip and simultaneous Steam receivers still need hardware verification.
 
 ## Setup
 
@@ -124,17 +124,21 @@ require compatible pairing software on Zeus and would not solve Bluetooth.
 still rejects Bluetooth initialization at the time of this investigation.
 I could not confirm native Joy-Con 2 BLE support in Steam Input.
 
-The helper uses Bleak over stock BlueZ, following the [common report and
+The helper uses Bleak and stock BlueZ for scanning. For a matching Nintendo
+advertisement it opens a Linux L2CAP socket on the fixed ATT channel using
+Python 3.14 or newer. This avoids secondary service discovery, which timed
+out on Athena or returned no common input characteristic. Only the two
+Joy-Con addresses are connected. The [fixed attribute layout](https://github.com/novakpetya/bluez-switch2/blob/main/switch2.c)
+identifies the notification and command handles. See the [common report and
 advertisement specification](https://github.com/novakpetya/linux-switch2/blob/main/PROTOCOL.md)
 and the short notification/feature-enable approach demonstrated by
 [jc2mouse](https://github.com/coffincolors/jc2mouse). A notification is
 63 bytes without the USB report ID. The helper adds a one-byte side tag
 (`L` or `R`, lowercase on disconnect). The client forwards only changes.
 
-If scanning succeeds but service discovery stalls or no reports arrive,
+If scanning succeeds but no reports arrive,
 check Bluetooth power and disconnect competing clients. Watch the terminal
-for each side's `streaming` message. Some BlueZ/controller combinations
-stall during secondary GATT discovery. The short setup may also fail on
+for each side's `streaming` message. The short setup may fail on
 some firmware. Use the grip if retries fail. An alternative for a dedicated
 Linux setup is [bluez-switch2](https://github.com/novakpetya/bluez-switch2)
 with [linux-switch2](https://github.com/novakpetya/linux-switch2). It needs
