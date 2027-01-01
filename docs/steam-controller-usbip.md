@@ -1,5 +1,7 @@
 # Steam Controllers on the server (built-in USB forwarding)
 
+For a Joy-Con 2 pair alongside these receivers, see [Couch co-op](couch-coop.md).
+
 Both the original and 2026 Steam Controllers use the same whole-device
 USB/IP forwarding path. Stargaze selects known controller/receiver IDs,
 not all Valve devices; unrelated Wi-Fi, VR, firmware-update, and virtual

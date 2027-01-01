@@ -398,7 +398,7 @@ pub(crate) fn run_audio_capture(
             let byte_slice = &raw_bytes[..chunk_size];
             let num_samples = chunk_size / std::mem::size_of::<f32>();
             let mut samples = vec![0.0f32; num_samples];
-            for (i, chunk) in byte_slice.chunks_exact(4).enumerate() {
+            for (i, chunk) in byte_slice.as_chunks::<4>().0.iter().enumerate() {
                 samples[i] = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
             }
 

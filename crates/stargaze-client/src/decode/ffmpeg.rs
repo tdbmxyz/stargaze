@@ -6,6 +6,8 @@
 //! otherwise transferred from GPU to CPU (NV12/YUV420P) before being sent
 //! to the renderer.
 
+static DIAG_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -53,7 +55,7 @@ pub(crate) struct RawDecodedFrame {
     /// CPU-side frame (NV12 after VAAPI transfer, YUV420P from software
     /// decode). Buffers are refcounted `AVBuffer`s.
     pub(crate) frame: ffmpeg_next::frame::Video,
-    /// Pipeline timings accumulated so far (decode_us already filled).
+    /// Pipeline timings accumulated so far (`decode_us` already filled).
     pub(crate) stats: FrameStats,
 }
 
@@ -185,7 +187,7 @@ pub(crate) fn init_decoder(config: &DecoderConfig) -> Result<FfmpegDecoder, Deco
 
 /// `get_format` callback that selects the VAAPI hardware pixel format.
 ///
-/// FFmpeg's default callback skips hardware formats, so without this the
+/// `FFmpeg`'s default callback skips hardware formats, so without this the
 /// decoder silently falls back to software decoding even when a hardware
 /// device context is attached.
 unsafe extern "C" fn select_vaapi_format(
@@ -654,7 +656,7 @@ fn drain_decoded_frames(
         };
 
         // Log decoded frame details for first few frames.
-        static DIAG_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
         let diag_n = DIAG_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if diag_n < 5 {
             info!(
@@ -1255,7 +1257,7 @@ mod tests {
 
         frame.data_mut(0).fill(0x11);
         // Interleave U=0xAA / V=0x55 in the UV plane.
-        for chunk in frame.data_mut(1).chunks_exact_mut(2) {
+        for chunk in frame.data_mut(1).as_chunks_mut::<2>().0 {
             chunk[0] = 0xAA;
             chunk[1] = 0x55;
         }
@@ -1267,8 +1269,8 @@ mod tests {
                 assert_eq!(y.len(), w * h);
                 assert_eq!(uv.len(), w * h / 2);
                 assert!(y.iter().all(|&b| b == 0x11));
-                for pair in uv.chunks_exact(2) {
-                    assert_eq!(pair, [0xAA, 0x55], "UV must stay interleaved");
+                for pair in uv.as_chunks::<2>().0 {
+                    assert_eq!(*pair, [0xAA, 0x55], "UV must stay interleaved");
                 }
             }
             _ => panic!("expected NV12 pixels"),

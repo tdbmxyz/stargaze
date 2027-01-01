@@ -91,7 +91,19 @@ pub struct ViewTransform {
     pub offset_y: i32,
 }
 
+// SDL uses unsigned extents and signed locations. Coordinates are
+// rounded to pixels after scaling and kept within the SDL window range.
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "Convert between SDL pixel coordinates and fractional scaling"
+)]
 impl ViewTransform {
+    fn logical_length(self, pixels: u32) -> i32 {
+        (pixels as f32 / self.scale).round() as i32
+    }
+
     /// Transform for a drawable of `width` x `height` physical pixels.
     #[must_use]
     pub fn for_output(width: u32, height: u32) -> Self {
@@ -209,16 +221,11 @@ pub fn hit_test(rects: &[Rect], x: i32, y: i32) -> Option<usize> {
 /// with `gap` between them, inside horizontal `margin`.
 #[must_use]
 pub fn layout_rows(count: usize, top: i32, height: u32, gap: u32, margin: i32) -> Vec<Rect> {
-    let width = UI_WIDTH as i32 - 2 * margin;
-    (0..count)
-        .map(|i| {
-            Rect::new(
-                margin,
-                top + i as i32 * (height + gap) as i32,
-                width as u32,
-                height,
-            )
-        })
+    let width = UI_WIDTH.saturating_sub(margin.max(0).cast_unsigned().saturating_mul(2));
+    let step = i32::try_from(height.saturating_add(gap)).unwrap_or(i32::MAX);
+    std::iter::successors(Some(top), |y| Some(y.saturating_add(step)))
+        .take(count)
+        .map(|y| Rect::new(margin, y, width, height))
         .collect()
 }
 
@@ -258,7 +265,7 @@ impl Ui<'_> {
             self.canvas,
             self.textures,
             s,
-            right_phys - w as i32,
+            right_phys.saturating_sub(i32::try_from(w).unwrap_or(i32::MAX)),
             y_phys,
             px_phys,
             color,
@@ -269,8 +276,8 @@ impl Ui<'_> {
     /// in `rect`. Kept in logical space so callers stay transform-free.
     pub fn centered_text_y(&mut self, rect: Rect, px: u16) -> i32 {
         let line_phys = self.text.line_height(self.view.px(px));
-        let line_logical = (line_phys as f32 / self.view.scale).round() as i32;
-        rect.y() + (rect.height() as i32 - line_logical) / 2
+        let line_logical = self.view.logical_length(line_phys);
+        rect.y() + (rect.height().cast_signed() - line_logical) / 2
     }
 
     /// Fills a logical rect with a color.
@@ -311,7 +318,7 @@ impl Ui<'_> {
         } else {
             ("off", palette::TEXT_DIM)
         };
-        self.text_right(state, rect.x() + rect.width() as i32 - 16, y, 22, color);
+        self.text_right(state, rect.right() - 16, y, 22, color);
     }
 
     /// A labeled left/right choice spinner row (`< value >`).
@@ -324,10 +331,10 @@ impl Ui<'_> {
         } else {
             palette::TEXT_DIM
         };
-        let right = rect.x() + rect.width() as i32 - 16;
+        let right = rect.right() - 16;
         self.text_right(">", right, y, 22, arrows);
         let value_width_phys = self.text.measure(value, self.view.px(22)).0;
-        let value_width = (value_width_phys as f32 / self.view.scale).round() as i32;
+        let value_width = self.view.logical_length(value_width_phys);
         self.text_right(value, right - 24, y, 22, palette::TEXT);
         self.text_right("<", right - 32 - value_width, y, 22, arrows);
     }
@@ -356,7 +363,7 @@ impl Ui<'_> {
         } else {
             palette::TEXT
         };
-        self.text_right(&shown, rect.x() + rect.width() as i32 - 16, y, 22, color);
+        self.text_right(&shown, rect.right() - 16, y, 22, color);
     }
 
     /// A banner across the top of the screen.
@@ -372,7 +379,7 @@ impl Ui<'_> {
 
     /// A dim hint line (button legend) at the bottom of the screen.
     pub fn hint_bar(&mut self, hint: &str) {
-        let y = UI_HEIGHT as i32 - 40;
+        let y = UI_HEIGHT.cast_signed() - 40;
         self.text(hint, 24, y, 16, palette::TEXT_DIM);
     }
 }

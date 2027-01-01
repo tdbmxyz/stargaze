@@ -7,6 +7,7 @@
 //! A/B), with keyboard and pointer (Deck touch arrives as mouse
 //! events) handled through the same [`widgets::NavEvent`] vocabulary.
 
+mod controllers;
 pub mod font;
 pub mod launcher;
 mod status;

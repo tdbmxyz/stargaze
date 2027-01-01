@@ -57,6 +57,11 @@
       "--set-default __EGL_VENDOR_LIBRARY_DIRS ${pkgs.mesa}/share/glvnd/egl_vendor.d"
     ];
 
+    # ffmpeg-sys-next 7 uses bindgen 0.70. With libclang 23 it
+    # generates one-byte placeholders for AVOption and other C structs.
+    # Use the same parser and resource headers in packages and both shells.
+    bindgenClang = pkgs.llvmPackages_21.libclang;
+
     # ── Shared native dependencies ─────────────────────────────────
     # Common to both server and client (compile-time).
     commonBuildInputs = [
@@ -69,8 +74,7 @@
       pkgs.libdrm
       pkgs.libgbm
       pkgs.libopus
-      pkgs.libclang
-      pkgs.llvmPackages.libclang
+      bindgenClang
       pkgs.libglvnd
       pkgs.mesa
     ];
@@ -83,11 +87,11 @@
 
     # ── Bindgen / LIBCLANG environment ─────────────────────────────
     bindgenEnv = {
-      LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
+      LIBCLANG_PATH = "${bindgenClang.lib}/lib";
     };
 
     bindgenShellHook = ''
-      export BINDGEN_EXTRA_CLANG_ARGS="$(< ${pkgs.stdenv.cc}/nix-support/libc-cflags) -isystem ${pkgs.llvmPackages.libclang.lib}/lib/clang/${pkgs.llvmPackages.libclang.version}/include"
+      export BINDGEN_EXTRA_CLANG_ARGS="$(< ${pkgs.stdenv.cc}/nix-support/libc-cflags) -isystem ${bindgenClang.lib}/lib/clang/${pkgs.lib.versions.major bindgenClang.version}/include"
     '';
 
     # Runtime library path for test/debug binaries inside devShells.
@@ -208,8 +212,7 @@
                 # replaced here, and nativeBuildInputs does not expose it on
                 # the target pkg-config search path.
                 pkgs.wayland-protocols
-                pkgs.libclang
-                pkgs.llvmPackages.libclang
+                bindgenClang
               ];
 
             # Desktop entry + icons so the client shows up in XDG menus;
@@ -386,6 +389,7 @@
     # ── Packages ───────────────────────────────────────────────────
 
     packages.${system} = {
+      stargaze-joycon2 = import ./nix/joycon2.nix {inherit pkgs;};
       # The server hard-requires CUDA for NVENC encoding.  Use the
       # CUDA-enabled FFmpeg variant so hevc_nvenc is available, pull in
       # the CUDA runtime packages, and add /run/opengl-driver/lib (the
@@ -397,8 +401,7 @@
           ++ [
             ffmpegCuda # CUDA-enabled; provides hevc_nvenc
             pkgs.libopus
-            pkgs.libclang
-            pkgs.llvmPackages.libclang
+            bindgenClang
             pkgs.libglvnd
             pkgs.mesa
             pkgsCuda.cudaPackages.cuda_cudart # libcuda_cudart.so
@@ -454,6 +457,7 @@
     # module on the machine running stargaze-client, the server module on
     # the host, and set services.stargaze.usbClient/usbServer.{enable,users}.
     nixosModules = {
+      joycon2-client = import ./nix/joycon2-client.nix;
       usb-client = import ./nix/usb-client.nix;
       usb-server = import ./nix/usb-server.nix;
     };

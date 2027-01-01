@@ -29,7 +29,7 @@ const TARGET: &str = "ffmpeg";
 const LINE_SIZE: usize = 1024;
 
 thread_local! {
-    /// Per-thread reassembly state: FFmpeg emits partial lines (no
+    /// Per-thread reassembly state: `FFmpeg` emits partial lines (no
     /// trailing newline) that continue in the next call, and
     /// `av_log_format_line2` needs a persistent `print_prefix` flag to
     /// know whether the `[hevc @ ...]` prefix has been printed yet.

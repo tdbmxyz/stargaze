@@ -704,7 +704,7 @@ mod tests {
         let bytes = serialize_header(&header).unwrap();
         let (decoded, remainder) = deserialize_header(&bytes).unwrap();
         assert_eq!(decoded, header);
-        assert!(remainder.is_empty());
+        assert_eq!(remainder, &[] as &[u8]);
     }
 
     #[test]
