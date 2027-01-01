@@ -303,6 +303,10 @@ impl HostEntry {
 /// Configuration for the stargaze client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "These independent toggles are part of the persisted TOML schema"
+)]
 pub struct ClientConfig {
     /// Address of the server to connect to.
     pub server_address: String,
@@ -667,9 +671,9 @@ mod tests {
 
     #[test]
     fn test_server_config_partial_toml_uses_defaults() {
-        let toml_str = r#"
+        let toml_str = r"
             port = 3000
-        "#;
+        ";
         let config: ServerConfig = toml::from_str(toml_str).unwrap();
         assert_eq!(config.bind_address, "0.0.0.0");
         assert_eq!(config.port, 3000);
@@ -804,9 +808,9 @@ mod tests {
 
     #[test]
     fn test_server_config_cursor_default_when_absent() {
-        let toml_str = r#"
+        let toml_str = r"
             port = 3000
-        "#;
+        ";
         let config: ServerConfig = toml::from_str(toml_str).unwrap();
         assert!(config.cursor.show_cursor);
     }
@@ -863,7 +867,7 @@ mod tests {
         assert_eq!(config.resolution, Resolution::default());
         assert_eq!(config.framerate, 60);
         assert_eq!(config.codec, Codec::H265);
-        assert!(config.hosts.is_empty());
+        assert_eq!(config.hosts, Vec::<HostEntry>::new());
     }
 
     #[test]
@@ -899,7 +903,10 @@ mod tests {
 
     #[test]
     fn effective_hosts_empty_config() {
-        assert!(effective_hosts(&ClientConfig::default()).is_empty());
+        assert_eq!(
+            effective_hosts(&ClientConfig::default()),
+            Vec::<HostEntry>::new()
+        );
     }
 
     #[test]
