@@ -76,11 +76,18 @@ impl Drop for EncoderSession {
     }
 }
 
+/// Session lifetime, packets, keyframe requests and bitrate updates.
+pub type EncoderChannels = (
+    EncoderSession,
+    mpsc::Receiver<EncodedPacket>,
+    watch::Sender<u64>,
+    watch::Sender<u32>,
+);
+
 /// Starts the video encoder.
 ///
 /// Takes ownership of the frame receiver from capture and returns a
-/// 3-tuple: an encoder session handle, a channel receiver for encoded
-/// packets, and a `watch::Sender<u64>` for IDR keyframe requests.
+/// session handle, encoded packets, and senders for IDR requests and bitrate changes.
 ///
 /// To request an IDR keyframe (e.g., after the client detects packet
 /// loss), increment the value sent through the `watch::Sender`. The
@@ -98,15 +105,7 @@ impl Drop for EncoderSession {
 pub fn start_encoder(
     config: EncoderConfig,
     frames: mpsc::Receiver<CapturedFrame>,
-) -> Result<
-    (
-        EncoderSession,
-        mpsc::Receiver<EncodedPacket>,
-        watch::Sender<u64>,
-        watch::Sender<u32>,
-    ),
-    EncodeError,
-> {
+) -> Result<EncoderChannels, EncodeError> {
     let (packets_tx, packets_rx) = mpsc::channel(PACKET_CHANNEL_CAPACITY);
     let shutdown = Arc::new(AtomicBool::new(false));
     let shutdown_clone = Arc::clone(&shutdown);
